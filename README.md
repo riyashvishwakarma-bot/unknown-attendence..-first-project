@@ -42,12 +42,12 @@ From the project folder:
 npm install --legacy-peer-deps
 ```
 
-### 3. Configure Environment (optional)
+### 3. if directory no found (first find location)
 Copy the example environment file:
 ```bash
-cp .env.example .env
+cd ~/Downloads/unknown-attendence..-first-project-main
 ```
-In development, the app automatically uses a local SQLite database at `database/unknown_attendance.sqlite` and generates a secure in-memory JWT signing key. For production deployment, set a strong random `JWT_SECRET` in `.env`.
+If terminal showing error , Then first locate file location into terminal with given code line and . Again continue from Install Project Dependencies.
 
 ### 4. Seed Sample College Data
 Populate divisions **DS**, **CS**, and **IT** (10 students each, 4 subjects per division, 4 teachers, 1 admin, historical attendance sessions, NFC tags, sample proxy flags, and PDF notes):
