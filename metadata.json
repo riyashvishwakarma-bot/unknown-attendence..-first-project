@@ -1,0 +1,6 @@
+{
+  "name": "Unknown Attendance",
+  "description": "Full-stack college attendance management platform with rotating class codes, NFC check-in, anti-proxy controls, division leaderboards, and private PDF notes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

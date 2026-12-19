@@ -1,0 +1,11 @@
+-- Unknown Attendance SQLite Schema Reference
+-- Managed automatically via database/migrations/001_init.sql and database/migrations.ts
+-- To initialize manually: sqlite3 database/unknown_attendance.sqlite < database/migrations/001_init.sql
+--
+-- Key integrity constraints:
+-- 1. students have unique roll_number per division (idx_students_division_roll)
+-- 2. attendance_requests has UNIQUE(session_id, student_id) to prevent duplicates
+-- 3. code_attempts has UNIQUE(session_id, student_id) to enforce max 3 tries per session
+-- 4. attendance_records has UNIQUE(session_id, student_id) to prevent double counting
+-- 5. note_shares controls private note visibility strictly on the server
+-- 6. audit_logs records every manual mark, approval, correction, head-count mismatch, and spot-check flag

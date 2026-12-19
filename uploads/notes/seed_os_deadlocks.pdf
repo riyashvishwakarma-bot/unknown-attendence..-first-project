@@ -1,0 +1,188 @@
+%PDF-1.4
+%ÿÿÿÿ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 1468 >>
+stream
+0.114 0.306 0.847 rg
+36 742 540 50 re f
+1 1 1 rg
+BT
+/F2 18 Tf
+50 768 Td
+(Operating Systems: Deadlock Handling) Tj
+ET
+0.86 0.92 1 rg
+BT
+/F1 10 Tf
+50 752 Td
+(Public Study Notes  |  CS-OS  |  Shared by Vivaan Sharma) Tj
+ET
+0.82 0.86 0.92 RG
+0.75 w
+36 720 m 576 720 l S
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 694 Td
+(1. Coffman Conditions) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 670 Td
+(Deadlock occurs if and only if four conditions hold simultaneously:) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 652 Td
+(- Mutual Exclusion: at least one resource is non-shareable.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 634 Td
+(- Hold and Wait: a process holds a resource while waiting for another.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 616 Td
+(- No Preemption: resources are released voluntarily by the holder.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 598 Td
+(- Circular Wait: a closed chain of waiting processes exists.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 580 Td
+() Tj
+ET
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 562 Td
+(2. Handling Strategies) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 538 Td
+(Prevention breaks one of the four Coffman conditions structurally.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 520 Td
+(Avoidance uses Banker Algorithm to stay in a safe resource allocation state.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 502 Td
+(Detection inspects wait-for graphs periodically and recovers via rollback.) Tj
+ET
+0.45 0.5 0.58 rg
+BT
+/F1 9 Tf
+44 36 Td
+(Unknown Attendance  |  Page 1 of 2) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 842 >>
+stream
+0.114 0.306 0.847 rg
+36 742 540 50 re f
+1 1 1 rg
+BT
+/F2 18 Tf
+50 768 Td
+(Operating Systems: Deadlock Handling) Tj
+ET
+0.86 0.92 1 rg
+BT
+/F1 10 Tf
+50 752 Td
+(Public Study Notes  |  CS-OS  |  Shared by Vivaan Sharma) Tj
+ET
+0.82 0.86 0.92 RG
+0.75 w
+36 720 m 576 720 l S
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 694 Td
+(3. Banker Algorithm Quick Checklist) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 670 Td
+(Need[i] = Max[i] - Allocation[i].) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 652 Td
+(Find a process i with Need[i] <= Available.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 634 Td
+(Simulate completion: Available = Available + Allocation[i].) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 616 Td
+(Repeat until all processes finish \(safe state\) or none can proceed \(unsafe\).) Tj
+ET
+0.45 0.5 0.58 rg
+BT
+/F1 9 Tf
+44 36 Td
+(Unknown Attendance  |  Page 2 of 2) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000272 00000 n 
+0000001792 00000 n 
+0000001928 00000 n 
+0000002821 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+2957
+%%EOF

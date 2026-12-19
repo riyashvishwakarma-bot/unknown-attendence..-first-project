@@ -1,0 +1,224 @@
+%PDF-1.4
+%ÿÿÿÿ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 1510 >>
+stream
+0.114 0.306 0.847 rg
+36 742 540 50 re f
+1 1 1 rg
+BT
+/F2 18 Tf
+50 768 Td
+(Data Structures: Binary Trees & Heaps) Tj
+ET
+0.86 0.92 1 rg
+BT
+/F1 10 Tf
+50 752 Td
+(Public Study Notes  |  DS-DSA  |  Shared by Aarav Patel) Tj
+ET
+0.82 0.86 0.92 RG
+0.75 w
+36 720 m 576 720 l S
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 694 Td
+(1. Core Tree Terminology) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 670 Td
+(A binary tree is a hierarchical structure where every node has at most two children.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 652 Td
+(The root sits at depth 0. Leaf nodes have zero children.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 634 Td
+(Height of a tree equals the length of the longest path from root to leaf.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 616 Td
+(Complete binary trees fill every level left-to-right before advancing.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 598 Td
+() Tj
+ET
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 580 Td
+(2. Traversal Orders) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 556 Td
+(Inorder \(Left, Root, Right\) yields sorted order for Binary Search Trees.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 538 Td
+(Preorder \(Root, Left, Right\) preserves structure for serialization.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 520 Td
+(Postorder \(Left, Right, Root\) is ideal for safe deletion and expression evaluation.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 502 Td
+(Level-order traversal uses a FIFO queue to visit nodes breadth-first.) Tj
+ET
+0.45 0.5 0.58 rg
+BT
+/F1 9 Tf
+44 36 Td
+(Unknown Attendance  |  Page 1 of 2) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Length 1455 >>
+stream
+0.114 0.306 0.847 rg
+36 742 540 50 re f
+1 1 1 rg
+BT
+/F2 18 Tf
+50 768 Td
+(Data Structures: Binary Trees & Heaps) Tj
+ET
+0.86 0.92 1 rg
+BT
+/F1 10 Tf
+50 752 Td
+(Public Study Notes  |  DS-DSA  |  Shared by Aarav Patel) Tj
+ET
+0.82 0.86 0.92 RG
+0.75 w
+36 720 m 576 720 l S
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 694 Td
+(3. Binary Heaps & Priority Queues) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 670 Td
+(In a Min-Heap, each parent key is less than or equal to its children.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 652 Td
+(Array representation maps children of index i to 2i + 1 and 2i + 2.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 634 Td
+(Parent index is floor\(\(i - 1\) / 2\).) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 616 Td
+(Insertion and extract-min both run in O\(log n\) worst-case time.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 598 Td
+(Building a heap bottom-up from an unsorted array takes O\(n\) linear time.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 580 Td
+() Tj
+ET
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 562 Td
+(4. Practice Questions) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 538 Td
+(1. Prove why building a binary heap runs in O\(n\) rather than O\(n log n\).) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 520 Td
+(2. Implement iterative inorder traversal using an explicit stack.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 502 Td
+(3. Convert a sorted doubly linked list into a balanced BST.) Tj
+ET
+0.45 0.5 0.58 rg
+BT
+/F1 9 Tf
+44 36 Td
+(Unknown Attendance  |  Page 2 of 2) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000272 00000 n 
+0000001834 00000 n 
+0000001970 00000 n 
+0000003477 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+3613
+%%EOF

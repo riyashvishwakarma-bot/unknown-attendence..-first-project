@@ -1,0 +1,89 @@
+%PDF-1.4
+%ÿÿÿÿ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 882 >>
+stream
+0.114 0.306 0.847 rg
+36 742 540 50 re f
+1 1 1 rg
+BT
+/F2 18 Tf
+50 768 Td
+(Web Security Checklist) Tj
+ET
+0.86 0.92 1 rg
+BT
+/F1 10 Tf
+50 752 Td
+(Private Note  |  Owner: Atharva Patil  |  Selected students only) Tj
+ET
+0.82 0.86 0.92 RG
+0.75 w
+36 720 m 576 720 l S
+0.06 0.09 0.16 rg
+BT
+/F2 13 Tf
+44 694 Td
+(Application Security Lab Checklist) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 670 Td
+(1. Parameterize every SQL query to prevent SQL injection.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 652 Td
+(2. Hash passwords with bcrypt or scrypt and random per-user salt.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 634 Td
+(3. Verify authorization on every API endpoint, never only in the UI.) Tj
+ET
+0.2 0.25 0.33 rg
+BT
+/F1 11 Tf
+44 616 Td
+(4. Validate uploaded PDFs by checking the real %PDF- magic header bytes.) Tj
+ET
+0.45 0.5 0.58 rg
+BT
+/F1 9 Tf
+44 36 Td
+(Unknown Attendance  |  Page 1 of 1) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000001199 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1335
+%%EOF
