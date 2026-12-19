@@ -23,6 +23,12 @@ export async function apiRequest<T = any>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  const apiBaseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '');
+  const requestUrl =
+    apiBaseUrl && url.startsWith('/')
+      ? `${apiBaseUrl}${url}`
+      : url;
+
   const headers = new Headers(options.headers || {});
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
@@ -32,7 +38,7 @@ export async function apiRequest<T = any>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(requestUrl, {
     ...options,
     headers,
   });

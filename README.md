@@ -76,6 +76,29 @@ NODE_ENV=production node server.ts
 npm test
 ```
 
+## Deployment
+
+GitHub Pages hosts static files only. It cannot run the Express API used by login and
+the other app features, so deploying this repository directly to Pages will produce
+errors such as `405 Request failed (405)`.
+
+Deploy the full application to a Node.js host and run:
+
+```bash
+npm run build
+NODE_ENV=production node server.ts
+```
+
+For a frontend on one origin and the Express API on another origin, set
+`VITE_API_URL` to the backend origin during the frontend build, for example:
+
+```bash
+VITE_API_URL=https://attendance-api.example.com npm run build
+```
+
+Set `CORS_ORIGIN=https://attendance-api.example.com` on the Express host if the
+frontend and API are on different origins.
+
 ---
 
 ## Demo Login Accounts

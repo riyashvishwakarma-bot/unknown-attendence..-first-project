@@ -34,6 +34,19 @@ export function createApiApp(options: CreateAppOptions = {}) {
 
   const app = express();
   app.disable('x-powered-by');
+  const corsOrigin = process.env.CORS_ORIGIN;
+  if (corsOrigin) {
+    app.use((req, res, next) => {
+      res.header('Access-Control-Allow-Origin', corsOrigin);
+      res.header('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.sendStatus(204);
+        return;
+      }
+      next();
+    });
+  }
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {

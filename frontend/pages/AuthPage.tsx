@@ -79,7 +79,13 @@ export function AuthPage({
         onAuthenticated(res.user);
       }
     } catch (err: any) {
-      setError(err?.message || 'Authentication failed.');
+      if (err instanceof Error && 'status' in err && (err as any).status === 405) {
+        setError(
+          'The login service is unavailable on this host. Deploy the app with the Node.js backend (not GitHub Pages), or set VITE_API_URL to the backend URL.'
+        );
+      } else {
+        setError(err?.message || 'Authentication failed.');
+      }
     } finally {
       setSubmitting(false);
     }
