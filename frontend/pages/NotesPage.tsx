@@ -4,6 +4,7 @@ import { apiRequest } from '../lib/api.ts';
 import type { NoteItem, UserProfile } from '../types.ts';
 import { EmptyState, Modal, SectionCard, formatBytes, formatDateTime } from '../components/ui.tsx';
 import { PdfViewerModal } from '../components/PdfViewerModal.tsx';
+import { NotesLeaderboardView } from '../components/NotesLeaderboardView.tsx';
 
 interface StudentGroup {
   divisionId: number;
@@ -19,6 +20,7 @@ export function NotesPage({
   user: UserProfile;
   notify: (msg: string, type?: 'success' | 'error') => void;
 }) {
+  const [viewMode, setViewMode] = useState<'library' | 'ranking'>('library');
   const [filter, setFilter] = useState<'all' | 'public' | 'shared' | 'mine'>('all');
   const [search, setSearch] = useState('');
   const [notes, setNotes] = useState<NoteItem[]>([]);
@@ -195,6 +197,38 @@ export function NotesPage({
 
   return (
     <div className="space-y-5">
+      <div className="inline-flex gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-lg" role="tablist" aria-label="Notes view">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'library'}
+          onClick={() => setViewMode('library')}
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+            viewMode === 'library'
+              ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400'
+          }`}
+        >
+          Notes Library
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'ranking'}
+          onClick={() => setViewMode('ranking')}
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+            viewMode === 'ranking'
+              ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400'
+          }`}
+        >
+          Notes Score Ranking
+        </button>
+      </div>
+
+      {viewMode === 'ranking' ? (
+        <NotesLeaderboardView user={user} notify={notify} />
+      ) : (
       <SectionCard
         title="Study Notes & PDFs"
         subtitle={
@@ -357,6 +391,7 @@ export function NotesPage({
           </div>
         )}
       </SectionCard>
+      )}
 
       {/* Upload / Edit Note Modal */}
       <Modal

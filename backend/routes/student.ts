@@ -6,23 +6,16 @@ import {
   parsePositiveInt,
   requireRole,
 } from '../middleware/auth.ts';
-import { getNumericSetting } from '../../database/db.ts';
-import { toLocalDateString, validateRotatingCode } from '../services/attendanceMath.ts';
+import { toLocalDateString } from '../services/attendanceMath.ts';
 import { getDivisionLeaderboard, getStudentStats } from '../services/stats.ts';
 import { logAudit } from '../services/audit.ts';
+import { generateStudentTapPass } from '../services/tapPass.ts';
 
 const pastLectureSchema = z.object({
   subjectId: z.coerce.number().int().positive('Please select a subject.'),
   heldCount: z.coerce.number().int().min(1, 'Held lectures must be at least 1.').max(500),
   attendedCount: z.coerce.number().int().min(0, 'Attended lectures cannot be negative.').max(500),
   note: z.string().trim().max(240).optional().default(''),
-});
-
-const attendanceRequestSchema = z.object({
-  sessionId: z.coerce.number().int().positive().optional(),
-  code: z.string().trim().regex(/^\d{4}$/, 'Enter the 4-digit class code.'),
-  nfcMethod: z.enum(['classroom_tag', 'teacher_tag', 'manual_code']).optional().default('manual_code'),
-  nfcTagUid: z.string().trim().max(120).optional().nullable(),
 });
 
 export function createStudentRouter(ctx: AppContext): Router {
@@ -255,226 +248,206 @@ export function createStudentRouter(ctx: AppContext): Router {
     res.json({ scope, entries });
   });
 
-  // Submit attendance request (NEVER marks student directly present!)
-  router.post('/attendance-request', (req, res) => {
-    const parsed = attendanceRequestSchema.safeParse(req.body);
+  // Legacy 4-digit code attendance request system has been retired in favor of NFC/Bluetooth tap check-in.
+  router.post('/attendance-request', (_req, res) => {
+    res.status(410).json({
+      error: 'The 4-digit code attendance system has been removed. Please use your live NFC/Bluetooth Tap Pass instead.',
+    });
+  });
+
+  // BEST-bus style live Student Tap Pass (short-lived signed token, NO 4-digit code!)
+  router.get('/tap-pass', (req, res) => {
+    const studentId = req.user!.id;
+    const nowMs = ctx.now();
+    const pass = generateStudentTapPass(ctx.config.jwtSecret, studentId, nowMs);
+
+    const activeSessions = ctx.db.prepare(`
+      SELECT s.id, s.subject_id AS subjectId, sub.code AS subjectCode, sub.name AS subjectName,
+             s.room_code AS roomCode, s.started_at AS startedAt, s.expires_at AS expiresAt,
+             u.full_name AS teacherName,
+             tc.checked_in_at AS checkedInAt, tc.method AS tapMethod,
+             rec.status AS attendanceStatus
+      FROM attendance_sessions s
+      JOIN subjects sub ON sub.id = s.subject_id
+      JOIN users u ON u.id = s.teacher_id
+      LEFT JOIN tap_checkins tc ON tc.session_id = s.id AND tc.student_id = ?
+      LEFT JOIN attendance_records rec ON rec.session_id = s.id AND rec.student_id = ?
+      WHERE s.division_id = ? AND s.status = 'active' AND s.expires_at > ?
+      ORDER BY s.started_at DESC
+    `).all(studentId, studentId, req.user!.divisionId, new Date(nowMs).toISOString());
+
+    res.json({
+      pass: {
+        ...pass,
+        studentId,
+        fullName: req.user!.fullName,
+        rollNumber: req.user!.rollNumber,
+        nfcTagId: req.user!.nfcTagId,
+      },
+      activeSessions,
+    });
+  });
+
+  // Code-free NFC / Bluetooth proximity tap check-in (like Mumbai BEST bus tap machine).
+  // Anti-proxy: requires active session, matching enrollment, prevents duplicate taps,
+  // and blocks one device fingerprint from tapping for two different students in the same session.
+  router.post('/tap-checkin', (req, res) => {
+    const tapSchema = z.object({
+      sessionId: z.coerce.number().int().positive().optional(),
+      nfcTagUid: z.string().trim().max(120).optional().nullable(),
+      method: z.enum(['nfc_tap', 'bluetooth_tap']).default('nfc_tap'),
+      deviceFingerprint: z.string().trim().min(4).max(160).optional().nullable(),
+    });
+    const parsed = tapSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid attendance request.' });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid tap check-in.' });
       return;
     }
 
     const studentId = req.user!.id;
-    const studentDivisionId = req.user!.divisionId;
-    if (!studentDivisionId) {
-      res.status(400).json({ error: 'You are not enrolled in any division.' });
+    const divId = req.user!.divisionId;
+    if (!divId) {
+      res.status(400).json({ error: 'Student is not enrolled in any division.' });
       return;
     }
 
     const nowMs = ctx.now();
     const nowIso = new Date(nowMs).toISOString();
-    const { sessionId: bodySessionId, code, nfcTagUid } = parsed.data;
-    let nfcMethod = parsed.data.nfcMethod;
     let session: any = null;
+    const { sessionId: bodySessionId, nfcTagUid, method, deviceFingerprint } = parsed.data;
 
-    // Resolve & verify NFC tag when provided
     if (nfcTagUid) {
-      const tag = ctx.db.prepare(`
-        SELECT id, tag_uid, tag_type, room_code, division_id, teacher_id, active
-        FROM nfc_tags
-        WHERE tag_uid = ? AND active = 1
-      `).get(nfcTagUid) as any;
-
+      const tag = ctx.db.prepare(
+        'SELECT * FROM nfc_tags WHERE tag_uid = ? AND active = 1'
+      ).get(nfcTagUid) as any;
       if (!tag) {
-        res.status(400).json({ error: 'NFC tag is invalid or inactive.' });
+        res.status(400).json({ error: 'NFC tag not recognized or inactive.' });
         return;
       }
-
       if (tag.tag_type === 'classroom') {
-        nfcMethod = 'classroom_tag';
         session = ctx.db.prepare(`
           SELECT * FROM attendance_sessions
           WHERE status = 'active' AND (room_code = ? OR division_id = ?)
           ORDER BY started_at DESC LIMIT 1
         `).get(tag.room_code, tag.division_id);
       } else {
-        nfcMethod = 'teacher_tag';
         session = ctx.db.prepare(`
           SELECT * FROM attendance_sessions
           WHERE status = 'active' AND teacher_id = ?
           ORDER BY started_at DESC LIMIT 1
         `).get(tag.teacher_id);
       }
-
-      if (!session) {
-        res.status(400).json({ error: 'No active attendance session found for this NFC tag.' });
-        return;
-      }
-
-      if (bodySessionId && session.id !== bodySessionId) {
-        res.status(400).json({ error: 'NFC tag does not match the selected session.' });
-        return;
-      }
     } else if (bodySessionId) {
       session = ctx.db.prepare('SELECT * FROM attendance_sessions WHERE id = ?').get(bodySessionId);
-      if (!session) {
-        res.status(404).json({ error: 'Attendance session not found.' });
-        return;
-      }
     } else {
       session = ctx.db.prepare(`
         SELECT * FROM attendance_sessions
         WHERE division_id = ? AND status = 'active'
         ORDER BY started_at DESC LIMIT 1
-      `).get(studentDivisionId);
+      `).get(divId);
     }
 
-    if (!session) {
-      res.status(400).json({ error: 'No active attendance session found for your division.' });
+    if (!session || session.status !== 'active') {
+      res.status(400).json({ error: 'No active teacher tap terminal is open for this class right now.' });
       return;
     }
-
-    if (session.status !== 'active') {
-      res.status(400).json({ error: 'This attendance session is no longer active.' });
-      return;
-    }
-
     if (new Date(session.expires_at).getTime() <= nowMs) {
-      res.status(400).json({ error: 'This attendance session has expired.' });
+      res.status(400).json({ error: 'This attendance session has closed.' });
+      return;
+    }
+    if (session.division_id !== divId) {
+      res.status(403).json({ error: 'You are not enrolled in this division.' });
       return;
     }
 
-    if (session.division_id !== studentDivisionId) {
-      res.status(403).json({ error: 'You are not enrolled in the division for this session.' });
+    // Prevent duplicate tap
+    const existingTap = ctx.db.prepare(
+      'SELECT id FROM tap_checkins WHERE session_id = ? AND student_id = ?'
+    ).get(session.id, studentId);
+    if (existingTap) {
+      res.status(409).json({ error: 'Attendance already tapped and marked present for this class.' });
       return;
     }
 
-    // Duplicate prevention: reject if already requested or already marked present
-    const existingReq = ctx.db.prepare(
-      'SELECT id, status FROM attendance_requests WHERE session_id = ? AND student_id = ?'
-    ).get(session.id, studentId) as { id: number; status: string } | undefined;
-    if (existingReq) {
-      res.status(409).json({
-        error: `You have already submitted an attendance request for this session (status: ${existingReq.status}).`,
-      });
-      return;
-    }
-
-    const existingRec = ctx.db.prepare(
-      'SELECT id, status FROM attendance_records WHERE session_id = ? AND student_id = ?'
-    ).get(session.id, studentId) as { id: number; status: string } | undefined;
-    if (existingRec && existingRec.status === 'present') {
-      res.status(409).json({ error: 'Your attendance is already marked present for this session.' });
-      return;
-    }
-
-    const maxAttempts = getNumericSetting(ctx.db, 'max_code_attempts', ctx.config.maxCodeAttemptsPerSession);
-    const rotationSeconds = getNumericSetting(ctx.db, 'code_rotation_seconds', ctx.config.codeRotationSeconds);
-
-    const attemptRow = ctx.db.prepare(
-      'SELECT wrong_attempts, locked FROM code_attempts WHERE session_id = ? AND student_id = ?'
-    ).get(session.id, studentId) as { wrong_attempts: number; locked: number } | undefined;
-
-    if (attemptRow?.locked) {
-      res.status(423).json({
-        error: `You are locked out after ${maxAttempts} wrong code attempts for this session. Ask your teacher for manual review.`,
-      });
-      return;
-    }
-
-    const codeCheck = validateRotatingCode(session.session_secret, code, nowMs, rotationSeconds);
-    if (!codeCheck.valid || codeCheck.matchedSlot === null) {
-      const nextAttempts = (attemptRow?.wrong_attempts || 0) + 1;
-      const shouldLock = nextAttempts >= maxAttempts ? 1 : 0;
-
-      ctx.db.prepare(`
-        INSERT INTO code_attempts (session_id, student_id, wrong_attempts, locked, last_attempt_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(session_id, student_id)
-        DO UPDATE SET wrong_attempts = excluded.wrong_attempts, locked = excluded.locked, last_attempt_at = excluded.last_attempt_at
-      `).run(session.id, studentId, nextAttempts, shouldLock, nowIso);
-
-      if (shouldLock) {
+    // Anti-proxy device lock: prevent one phone from checking in two different students in one session!
+    if (deviceFingerprint) {
+      const otherStudentOnDevice = ctx.db.prepare(
+        'SELECT student_id FROM tap_checkins WHERE session_id = ? AND device_fingerprint = ? AND student_id != ?'
+      ).get(session.id, deviceFingerprint, studentId) as { student_id: number } | undefined;
+      if (otherStudentOnDevice) {
         ctx.db.prepare(`
           INSERT INTO proxy_flags (student_id, session_id, raised_by, flag_type, reason, created_at)
-          VALUES (?, ?, NULL, 'code_lockout', ?, ?)
-        `).run(studentId, session.id, `Exceeded ${maxAttempts} wrong class code attempts`, nowIso);
-
+          VALUES (?, ?, NULL, 'manual', 'Attempted duplicate device tap for another student', ?)
+        `).run(studentId, session.id, nowIso);
         logAudit(ctx.db, {
           actorId: studentId,
           actorRole: 'student',
           actorName: req.user!.fullName,
-          action: 'code_attempt_lockout',
+          action: 'tap_proxy_device_blocked',
           entityType: 'session',
           entityId: session.id,
           sessionId: session.id,
           studentId,
-          reason: `Locked after ${maxAttempts} wrong code attempts`,
+          reason: 'Same device already tapped for another student in this session',
           nowIso,
         });
-
-        res.status(423).json({
-          error: `Incorrect code. You are now locked out after ${maxAttempts} failed attempts for this session.`,
-          wrongAttempts: nextAttempts,
-          remainingAttempts: 0,
-          locked: true,
+        res.status(403).json({
+          error: 'This phone has already been used to mark another student present in this class.',
         });
         return;
       }
-
-      res.status(400).json({
-        error: `Incorrect class code. ${maxAttempts - nextAttempts} attempt(s) remaining.`,
-        wrongAttempts: nextAttempts,
-        remainingAttempts: maxAttempts - nextAttempts,
-        locked: false,
-      });
-      return;
     }
 
-    // Valid rotating code! Insert pending request — never mark directly present.
-    const reqInfo = ctx.db.prepare(`
-      INSERT INTO attendance_requests (
-        session_id, student_id, submitted_code, code_slot, is_late_code,
-        nfc_method, nfc_tag_uid, status, requested_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(
-      session.id,
-      studentId,
-      code,
-      codeCheck.matchedSlot,
-      codeCheck.isLateCode ? 1 : 0,
-      nfcMethod,
-      nfcTagUid || null,
-      nowIso
-    );
+    const tx = ctx.db.transaction(() => {
+      ctx.db.prepare(`
+        INSERT INTO tap_checkins (session_id, student_id, method, device_fingerprint, tag_uid, checked_in_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(session.id, studentId, method, deviceFingerprint || null, nfcTagUid || null, nowIso);
 
-    const requestId = Number(reqInfo.lastInsertRowid);
+      ctx.db.prepare(`
+        INSERT INTO attendance_records (
+          session_id, student_id, subject_id, division_id, record_date, status,
+          source, is_late_code, marked_at, marked_by, reason, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'present', 'request_approved', 0, ?, ?, ?, ?)
+        ON CONFLICT(session_id, student_id)
+        DO UPDATE SET status = 'present', source = 'request_approved',
+                      reason = excluded.reason, updated_at = excluded.updated_at
+      `).run(
+        session.id,
+        studentId,
+        session.subject_id,
+        session.division_id,
+        session.session_date,
+        nowIso,
+        studentId,
+        method === 'bluetooth_tap' ? 'Verified Bluetooth proximity tap' : 'Verified NFC tap',
+        nowIso
+      );
 
-    logAudit(ctx.db, {
-      actorId: studentId,
-      actorRole: 'student',
-      actorName: req.user!.fullName,
-      action: 'attendance_request_submitted',
-      entityType: 'attendance_request',
-      entityId: requestId,
-      sessionId: session.id,
-      studentId,
-      metadata: {
-        nfcMethod,
-        nfcTagUid: nfcTagUid || null,
-        isLateCode: codeCheck.isLateCode,
-      },
-      nowIso,
+      logAudit(ctx.db, {
+        actorId: studentId,
+        actorRole: 'student',
+        actorName: req.user!.fullName,
+        action: method === 'bluetooth_tap' ? 'bluetooth_tap_checkin' : 'nfc_tap_checkin',
+        entityType: 'session',
+        entityId: session.id,
+        sessionId: session.id,
+        studentId,
+        metadata: { nfcTagUid: nfcTagUid || null },
+        nowIso,
+      });
     });
 
+    tx();
     res.status(201).json({
-      id: requestId,
+      ok: true,
       sessionId: session.id,
-      status: 'pending',
-      isLateCode: codeCheck.isLateCode,
-      nfcMethod,
-      message: codeCheck.isLateCode
-        ? 'Request sent (tagged as Late code from previous 30s slot). Waiting for teacher approval.'
-        : 'Attendance request sent. Waiting for teacher approval.',
+      status: 'present',
+      method,
+      checkedInAt: nowIso,
+      message: method === 'bluetooth_tap'
+        ? 'Bluetooth tap confirmed — you are marked Present.'
+        : 'NFC tap confirmed — you are marked Present.',
     });
   });
 

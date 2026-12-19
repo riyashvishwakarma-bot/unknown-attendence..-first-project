@@ -1,6 +1,6 @@
 # Unknown Attendance
 
-A full-stack college attendance management system for a single college, built with **React**, **Node.js + Express**, and **SQLite**. It includes rotating 4-digit class codes, NFC check-in (classroom and teacher tags), anti-proxy verification (head count & random spot-checks), division leaderboards, self-entered baseline history, private PDF notes with an in-page viewer, and role-based access control.
+A full-stack college attendance and learning platform built with **React**, **Node.js + Express**, and **SQLite**. It includes BEST-bus style **NFC & Bluetooth Tap Pass / Tap Machine** attendance (with anti-proxy device locking, head count & random spot-checks), **Teacher–Student Meetings**, a **Notes Usage Score Leaderboard**, timed **Online Tests (single-choice MCQ & multi-select MSQ)**, private PDF notes with an in-page viewer, and role-based access control.
 
 ---
 
@@ -39,7 +39,7 @@ npm -v
 ### 2. Install Project Dependencies
 From the project folder:
 ```bash
-npm install
+npm install --legacy-peer-deps
 ```
 
 ### 3. Configure Environment (optional)
@@ -96,32 +96,24 @@ npm test
 
 ---
 
-## How NFC Attendance Works
+## How BEST-Style NFC & Bluetooth Tap Attendance Works
 
-Write a standard **URL record** onto an inexpensive NFC sticker (e.g. NTAG213 / NTAG215) using the free **NFC Tools** app:
+The legacy 4-digit code check-in has been completely retired. Students log in once to get a live, rotating **Tap ID Pass** (`UA1.<id>.<slot>.<hmac>`, rotating every **20 seconds**) and tap straight to the teacher's **Tap Machine** phone or tablet — just like a Mumbai BEST bus ticket machine.
 
-- **Method A — Classroom Tag** (mounted at the classroom door):
-  ```
-  https://<your-domain>/?nfc=ROOM-DS-201
-  ```
-- **Method B — Teacher Tag** (on the teacher's ID card or desk):
-  ```
-  https://<your-domain>/?nfc=TCH-TAG-RAJESH
-  ```
+- **Teacher Tap Machine**: Supports Web NFC scanning (`NDEFReader` on Android Chrome), Bluetooth reader mode, instant token/tag scanning, green/red flash + beep confirmation, live tap feed with 1-tap undo, conductor-style roster tap, random spot-check, and physical head-count reconciliation before closing.
+- **Anti-Proxy Guards**:
+  1. Active, time-limited teacher session check on the server
+  2. Matching student division enrollment check
+  3. Rotating signed Tap Pass expiry (accepts current ±1 slot only)
+  4. Duplicate tap blocking
+  5. **Device fingerprint lock** — one phone cannot check in two different students in the same session (automatically blocked + proxy flag raised)
+  6. Physical **head-count check** and **random spot-check**
+  7. Immutable **audit log** for taps, undos, blocks, and corrections
 
-### Device Support & Manual Fallback
-- **iPhones (iPhone XS and newer)**: Read URL NFC tags **natively** from the Lock Screen/Home Screen without opening any app and launch the link directly in Safari.
-- **Android Chrome**: Reads NFC tags natively and opens the URL directly in Chrome.
-- **Phones without NFC**: Students can simply log in normally and use the **manual-code fallback** — select the active session and enter the 4-digit rotating code shown on the classroom projector.
-
-### Why a Static NFC Tag Alone Is Not Enough
-A static NFC sticker URL can easily be copied, photographed, or shared in a group chat. Unknown Attendance never treats an NFC tap as proof of presence by itself. Every check-in combines:
-1. Active, time-limited teacher session check on the server
-2. Rotating 4-digit class code (rotates every **30 seconds**; previous slot tagged **Late code**; max **3 wrong tries** before lockout + proxy flag)
-3. Teacher approval before attendance counts
-4. Physical **head-count check** before closing the class (mismatches are logged)
-5. **Random spot-check** picking 5 approved students (previously flagged students first)
-6. Complete immutable **audit log** for every manual mark, approval, and correction
+## Meetings, Notes Score & Online Tests
+- **Teacher–Student Meetings**: Teachers schedule division, selected-student, or 1-on-1 meetings (in-person room or online link) and manage accept/decline/start/complete/cancel actions. Students RSVP (`Going`, `Maybe`, `Can't`) and request 1-on-1 meetings.
+- **Notes Score Leaderboard**: Ranks students based on real notes usage — **Upload (+10)**, **View (+3/day/note + +4 helpful bonus to owner when a classmate views)**, **Download (+2/day/note)**, and **Share setup (+2)**.
+- **Online Tests (MCQ & MSQ)**: Teachers build and publish timed tests combining **single-choice MCQ** and **multiple-select MSQ** questions, view submissions, and export CSV results. Students take tests with a live countdown and question palette, exact server-side grading, and post-submit answer review (answers and explanations are never sent before submit).
 
 ---
 

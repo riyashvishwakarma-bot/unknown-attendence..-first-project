@@ -9,6 +9,8 @@ import { createStudentRouter } from './routes/student.ts';
 import { createTeacherRouter } from './routes/teacher.ts';
 import { createAdminRouter } from './routes/admin.ts';
 import { createNotesRouter } from './routes/notes.ts';
+import { createMeetingsRouter } from './routes/meetings.ts';
+import { createQuizzesRouter } from './routes/quizzes.ts';
 
 export interface CreateAppOptions {
   config?: Partial<AppConfig>;
@@ -44,6 +46,8 @@ export function createApiApp(options: CreateAppOptions = {}) {
   app.use('/api/teacher', createTeacherRouter(ctx));
   app.use('/api/admin', createAdminRouter(ctx));
   app.use('/api/notes', createNotesRouter(ctx));
+  app.use('/api/meetings', createMeetingsRouter(ctx));
+  app.use('/api/quizzes', createQuizzesRouter(ctx));
 
   // Catch-all for unknown /api/* routes
   app.use('/api', (_req, res) => {

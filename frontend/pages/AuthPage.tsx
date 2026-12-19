@@ -127,10 +127,10 @@ export function AuthPage({
                 {options?.collegeName || 'Vidya Institute of Engineering'}
               </p>
               <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white mt-2 leading-tight [text-wrap:balance]">
-                Verified college attendance with built-in anti-proxy controls
+                Tap-to-mark college attendance, meetings, notes ranking & online tests
               </h1>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 mt-4 leading-relaxed max-w-xl">
-                Rotating 4-digit class codes, NFC classroom and teacher tags, head-count verification, random spot-checks, and private student PDF notes — unified in one platform.
+                Inspired by Mumbai BEST tap machines: students open their live NFC & Bluetooth Tap ID Pass and tap the teacher’s reader — zero codes, zero proxy. Includes teacher–student meetings, a Notes Score leaderboard, and timed MCQ/multi-select tests.
               </p>
             </div>
 
@@ -143,11 +143,11 @@ export function AuthPage({
                   </p>
                   {nfcResolution?.activeSession ? (
                     <p className="text-blue-800 dark:text-blue-200 mt-0.5">
-                      Active session found for {nfcResolution.activeSession.subjectName} ({nfcResolution.activeSession.divisionCode}, Room {nfcResolution.activeSession.roomCode}). Sign in as a student to enter the rotating class code.
+                      Active Tap Machine found for {nfcResolution.activeSession.subjectName} ({nfcResolution.activeSession.divisionCode}, Room {nfcResolution.activeSession.roomCode}). Sign in as a student to tap present immediately.
                     </p>
                   ) : (
                     <p className="text-blue-800 dark:text-blue-200 mt-0.5">
-                      Sign in as a student to continue. Your teacher must have an active session open before requests are accepted.
+                      Sign in as a student to open your Tap ID Pass. Your teacher must open the Tap Machine before check-ins are accepted.
                     </p>
                   )}
                 </div>
@@ -157,16 +157,16 @@ export function AuthPage({
             {/* Quick factual highlights (clean hairline rows, zero pill clutter) */}
             <div className="border-t border-slate-200 dark:border-slate-800 pt-5 grid grid-cols-3 gap-4">
               <div>
-                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">30s</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Rotating code slot</p>
+                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">NFC + BT</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Zero-code tap pass</p>
               </div>
               <div>
-                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">75%</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Target threshold</p>
+                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">MCQ/MSQ</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Timed online tests</p>
               </div>
               <div>
-                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">3 Roles</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Strict server RBAC</p>
+                <p className="font-mono text-2xl font-semibold tabular-nums text-slate-900 dark:text-white">Notes+</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Usage score ranking</p>
               </div>
             </div>
 

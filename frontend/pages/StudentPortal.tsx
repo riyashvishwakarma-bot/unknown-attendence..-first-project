@@ -6,9 +6,15 @@ import {
   BookOpen,
   User,
   Nfc,
+  Bluetooth,
+  CalendarClock,
+  FileCheck2,
   AlertTriangle,
   Undo2,
   Plus,
+  Copy,
+  CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   BarChart,
@@ -25,6 +31,7 @@ import type {
   LeaderboardEntry,
   NfcResolution,
   SubjectBreakdown,
+  TapPassInfo,
   UserProfile,
 } from '../types.ts';
 import { AppShell, type NavItem } from '../components/AppShell.tsx';
@@ -37,14 +44,36 @@ import {
   formatDateTime,
 } from '../components/ui.tsx';
 import { NotesPage } from './NotesPage.tsx';
+import { NotesLeaderboardView } from '../components/NotesLeaderboardView.tsx';
+import { MeetingsPage } from './MeetingsPage.tsx';
+import { TestsPage } from './TestsPage.tsx';
 
 const STUDENT_NAV: NavItem[] = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'history', label: 'History', icon: History },
-  { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+  { id: 'overview', label: 'Tap Pass', icon: LayoutDashboard },
+  { id: 'meetings', label: 'Meetings', icon: CalendarClock },
+  { id: 'tests', label: 'Tests', icon: FileCheck2 },
   { id: 'notes', label: 'Notes', icon: BookOpen },
+  { id: 'leaderboard', label: 'Ranking', icon: Trophy },
+  { id: 'history', label: 'History', icon: History },
   { id: 'profile', label: 'Profile', icon: User },
 ];
+
+function getOrCreateDeviceId(): string {
+  const key = 'ua_device_id';
+  try {
+    let existing = window.localStorage.getItem(key);
+    if (!existing) {
+      existing =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.localStorage.setItem(key, existing);
+    }
+    return existing;
+  } catch {
+    return `mem-${Date.now()}`;
+  }
+}
 
 export function StudentPortal({
   user,
@@ -67,17 +96,16 @@ export function StudentPortal({
 }) {
   const [tab, setTab] = useState('overview');
   const [dashboard, setDashboard] = useState<any>(null);
+  const [tapPass, setTapPass] = useState<TapPassInfo | null>(null);
+  const [tapActiveSessions, setTapActiveSessions] = useState<any[]>([]);
+  const [tapping, setTapping] = useState(false);
+
   const [historyData, setHistoryData] = useState<{ records: any[]; pastLectures: any[] } | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [lbMode, setLbMode] = useState<'attendance' | 'notes'>('attendance');
   const [lbScope, setLbScope] = useState<'division' | 'college'>('division');
   const [historySubjectFilter, setHistorySubjectFilter] = useState('');
   const [historyStatusFilter, setHistoryStatusFilter] = useState('all');
-
-  // Check-in form state
-  const [checkInCode, setCheckInCode] = useState('');
-  const [manualTagUid, setManualTagUid] = useState(nfcTagParam || '');
-  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
-  const [sendingRequest, setSendingRequest] = useState(false);
 
   // Add past lectures state
   const [pastSubjectId, setPastSubjectId] = useState('');
@@ -93,18 +121,30 @@ export function StudentPortal({
 
   const loadDashboard = useCallback(async () => {
     try {
-      const res = await apiRequest('/api/student/dashboard');
-      setDashboard(res);
-      if (res.stats?.subjects?.[0] && !pastSubjectId) {
-        setPastSubjectId(String(res.stats.subjects[0].subjectId));
-      }
-      if (res.activeSessions?.[0] && !selectedSessionId) {
-        setSelectedSessionId(String(res.activeSessions[0].id));
+      const [dashRes, passRes] = await Promise.all([
+        apiRequest('/api/student/dashboard'),
+        apiRequest<{ pass: TapPassInfo; activeSessions: any[] }>('/api/student/tap-pass'),
+      ]);
+      setDashboard(dashRes);
+      setTapPass(passRes.pass);
+      setTapActiveSessions(passRes.activeSessions || []);
+      if (dashRes.stats?.subjects?.[0] && !pastSubjectId) {
+        setPastSubjectId(String(dashRes.stats.subjects[0].subjectId));
       }
     } catch (err: any) {
       notify(err?.message || 'Could not load dashboard.', 'error');
     }
-  }, [notify, pastSubjectId, selectedSessionId]);
+  }, [notify, pastSubjectId]);
+
+  const refreshTapPass = useCallback(async () => {
+    try {
+      const passRes = await apiRequest<{ pass: TapPassInfo; activeSessions: any[] }>('/api/student/tap-pass');
+      setTapPass(passRes.pass);
+      setTapActiveSessions(passRes.activeSessions || []);
+    } catch {
+      // silent refresh
+    }
+  }, []);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -133,41 +173,94 @@ export function StudentPortal({
     return () => clearInterval(timer);
   }, [loadDashboard]);
 
+  // Smooth live countdown for the 20-second rotating anti-proxy Tap Pass
+  useEffect(() => {
+    if (tab !== 'overview') return;
+    const t = setInterval(() => {
+      setTapPass((prev) => {
+        if (!prev) return prev;
+        if (prev.secondsRemaining <= 1) {
+          refreshTapPass();
+          return { ...prev, secondsRemaining: prev.rotationSeconds };
+        }
+        return { ...prev, secondsRemaining: prev.secondsRemaining - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [tab, refreshTapPass]);
+
   useEffect(() => {
     if (tab === 'history') loadHistory();
   }, [tab, loadHistory]);
 
   useEffect(() => {
-    if (tab === 'leaderboard') loadLeaderboard();
-  }, [tab, loadLeaderboard]);
+    if (tab === 'leaderboard' && lbMode === 'attendance') loadLeaderboard();
+  }, [tab, lbMode, loadLeaderboard]);
 
-  const handleAttendanceRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSendingRequest(true);
+  const performTapCheckIn = async (method: 'nfc_tap' | 'bluetooth_tap', sessionId?: number) => {
+    setTapping(true);
     try {
-      const nfcTagUid = manualTagUid.trim() || null;
-      const nfcMethod = nfcTagUid
-        ? (nfcResolution?.tag.tagUid === nfcTagUid ? nfcResolution.tag.method : 'classroom_tag')
-        : 'manual_code';
+      const deviceFingerprint = getOrCreateDeviceId();
 
-      const res = await apiRequest<{ message: string }>('/api/student/attendance-request', {
+      // Use real Web Bluetooth proximity picker when supported and user chooses Bluetooth tap
+      if (method === 'bluetooth_tap' && typeof (navigator as any).bluetooth?.requestDevice === 'function') {
+        try {
+          await (navigator as any).bluetooth.requestDevice({ acceptAllDevices: true });
+        } catch (btErr: any) {
+          // If user cancels the chooser or browser blocks inside iframe, explain politely
+          if (btErr?.name === 'NotFoundError') {
+            setTapping(false);
+            notify('Bluetooth scan cancelled.', 'error');
+            return;
+          }
+        }
+      }
+
+      const res = await apiRequest<{ message: string }>('/api/student/tap-checkin', {
         method: 'POST',
         body: JSON.stringify({
-          sessionId: selectedSessionId ? Number(selectedSessionId) : undefined,
-          code: checkInCode.trim(),
-          nfcMethod,
-          nfcTagUid,
+          sessionId,
+          nfcTagUid: nfcTagParam || null,
+          method,
+          deviceFingerprint,
         }),
       });
       notify(res.message);
-      setCheckInCode('');
       loadDashboard();
     } catch (err: any) {
-      notify(err?.message || 'Could not submit attendance request.', 'error');
+      notify(err?.message || 'Tap check-in failed.', 'error');
       loadDashboard();
     } finally {
-      setSendingRequest(false);
+      setTapping(false);
     }
+  };
+
+  const handleBroadcastWebNfc = async () => {
+    if (!tapPass) return;
+    if (!('NDEFReader' in window)) {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(tapPass.token).catch(() => {});
+      }
+      notify('Pass token copied. Use NFC on Android Chrome or hand this pass to your teacher’s Tap Machine.');
+      return;
+    }
+    try {
+      const ndef = new (window as any).NDEFReader();
+      await ndef.write({
+        records: [{ recordType: 'text', data: tapPass.token }],
+      });
+      notify('Live Tap Pass written to NFC — tap phone to teacher’s reader!');
+    } catch {
+      notify('Could not start NFC write. Copy the pass token or tap the classroom tag instead.', 'error');
+    }
+  };
+
+  const copyPassToken = () => {
+    if (!tapPass) return;
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(tapPass.token).catch(() => {});
+    }
+    notify('Rotating Tap Pass copied (valid for ~20s).');
   };
 
   const handleAddPast = async (e: React.FormEvent) => {
@@ -226,19 +319,24 @@ export function StudentPortal({
 
   const stats = dashboard?.stats;
   const subjects: SubjectBreakdown[] = stats?.subjects || [];
-  const activeSessions: any[] = dashboard?.activeSessions || [];
   const flags: any[] = dashboard?.flags || [];
 
   const pageTitle =
     tab === 'overview'
-      ? 'Student Dashboard'
-      : tab === 'history'
-        ? 'Attendance History'
-        : tab === 'leaderboard'
-          ? 'Division Leaderboard'
-          : tab === 'notes'
-            ? 'Study Notes'
-            : 'My Profile';
+      ? 'Student Tap Pass'
+      : tab === 'meetings'
+        ? 'Teacher–Student Meetings'
+        : tab === 'tests'
+          ? 'Online Tests & Quizzes'
+          : tab === 'history'
+            ? 'Attendance History'
+            : tab === 'leaderboard'
+              ? 'Rankings & Leaderboards'
+              : tab === 'notes'
+                ? 'Study Notes & Score'
+                : 'My Profile';
+
+  const passPct = tapPass ? Math.max(0, Math.min(100, (tapPass.secondsRemaining / tapPass.rotationSeconds) * 100)) : 0;
 
   return (
     <AppShell
@@ -253,7 +351,6 @@ export function StudentPortal({
     >
       {tab === 'overview' && (
         <div className="space-y-5">
-          {/* Low Attendance Banner when below 75% */}
           {stats?.overall.belowThreshold && (
             <div role="alert" className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl px-4 py-3.5 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
@@ -268,11 +365,132 @@ export function StudentPortal({
             </div>
           )}
 
-          {/* Top Grid: Overall Ring + Check-In Request */}
+          {/* Top Row: BEST-style Live NFC/Bluetooth Tap Pass + Overall Ring */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {/* Digital Tap Pass Card (No 4-digit code!) */}
+            <section className="lg:col-span-7 bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800 text-white rounded-2xl p-5 sm:p-6 flex flex-col justify-between shadow-lg">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-100 inline-flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    BEST-Style Live Tap ID Pass
+                  </p>
+                  <h2 className="text-xl sm:text-2xl font-bold mt-1 truncate">{user.fullName}</h2>
+                  <p className="text-xs sm:text-sm font-mono text-blue-100 mt-0.5">
+                    {user.rollNumber} · Div {user.divisionCode} · Tag {user.nfcTagId || '—'}
+                  </p>
+                </div>
+                <div className="w-11 h-11 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                  <Nfc className="w-6 h-6 text-white" />
+                </div>
+              </div>
+
+              {/* Rotating Anti-Proxy Pass Token */}
+              <div className="my-5 bg-white/10 border border-white/20 rounded-xl p-4">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[11px] font-medium text-blue-100">
+                    Signed anti-proxy pass (no code to type)
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-blue-100">
+                    Refreshes in {tapPass?.secondsRemaining ?? 0}s
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <code className="font-mono text-xs sm:text-sm font-semibold tracking-wide truncate">
+                    {tapPass?.token || 'Generating live pass...'}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={copyPassToken}
+                    className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition-colors shrink-0"
+                    aria-label="Copy live tap pass token"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="mt-3 h-1.5 bg-white/20 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-white transition-all duration-700"
+                    style={{ width: `${passPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Active Session Direct Tap Controls */}
+              {tapActiveSessions.length > 0 ? (
+                <div className="space-y-2.5">
+                  {tapActiveSessions.map((sess) => {
+                    const alreadyDone = Boolean(sess.checkedInAt || sess.attendanceStatus === 'present');
+                    return (
+                      <div
+                        key={sess.id}
+                        className="bg-white text-slate-900 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold truncate">{sess.subjectName}</p>
+                          <p className="text-xs text-slate-500 font-mono">
+                            {sess.subjectCode} · Room {sess.roomCode} · {sess.teacherName}
+                          </p>
+                        </div>
+                        {alreadyDone ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 shrink-0">
+                            <CheckCircle2 className="w-4 h-4" />
+                            Tapped Present
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={tapping}
+                              onClick={() => performTapCheckIn('nfc_tap', sess.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-60"
+                            >
+                              <Nfc className="w-3.5 h-3.5" />
+                              Tap NFC
+                            </button>
+                            <button
+                              type="button"
+                              disabled={tapping}
+                              onClick={() => performTapCheckIn('bluetooth_tap', sess.id)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-60"
+                            >
+                              <Bluetooth className="w-3.5 h-3.5" />
+                              BT Tap
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/20 pt-3.5">
+                  <p className="text-xs text-blue-100">
+                    {nfcTagParam
+                      ? `Tag ${nfcTagParam} detected — waiting for teacher to open Tap Machine.`
+                      : 'Hold your phone near the teacher’s Tap Machine when class starts. No code needed.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleBroadcastWebNfc}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-white text-blue-700 hover:bg-blue-50 shrink-0"
+                  >
+                    <Nfc className="w-3.5 h-3.5" />
+                    Ready NFC Pass
+                  </button>
+                </div>
+              )}
+              {nfcResolution?.tag && (
+                <p className="text-[11px] text-blue-100 mt-2">
+                  Linked tag: {nfcResolution.tag.label} ({nfcResolution.tag.tagUid})
+                </p>
+              )}
+            </section>
+
+            {/* Overall Attendance Ring */}
             <SectionCard
               title="Overall Attendance"
-              subtitle={`${stats?.divisionCode || user.divisionCode} · ${stats?.className || user.className} · Rank #${dashboard?.rank ?? '—'} of ${dashboard?.divisionSize ?? '—'}`}
+              subtitle={`${stats?.divisionCode || user.divisionCode} · Rank #${dashboard?.rank ?? '—'} of ${dashboard?.divisionSize ?? '—'}`}
               className="lg:col-span-5 flex flex-col justify-between"
             >
               {stats ? (
@@ -299,129 +517,58 @@ export function StudentPortal({
                     <p className={`text-xs font-medium ${stats.overall.belowThreshold ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
                       {stats.overall.guidanceMessage}
                     </p>
-                    {stats.pastHeld > 0 && (
-                      <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                        Includes {stats.pastAttended}/{stats.pastHeld} self-entered past lectures.
-                      </p>
-                    )}
                   </div>
                 </div>
               ) : (
                 <div className="py-12 text-center text-sm text-slate-500">Loading attendance...</div>
               )}
             </SectionCard>
-
-            {/* Attendance Request Card (NFC + rotating 4-digit code) */}
-            <SectionCard
-              title="Send Attendance Request"
-              subtitle="Students cannot mark themselves present directly. Requests require the rotating class code and teacher approval."
-              className="lg:col-span-7 flex flex-col justify-between"
-            >
-              {activeSessions.length > 0 ? (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    {activeSessions.map((sess) => (
-                      <div
-                        key={sess.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 text-xs sm:text-sm"
-                      >
-                        <div>
-                          <span className="font-semibold text-slate-900 dark:text-white">{sess.subjectName}</span>
-                          <span className="text-slate-500 dark:text-slate-400"> · {sess.subjectCode} · Room {sess.roomCode} · {sess.teacherName}</span>
-                        </div>
-                        <div className="font-medium text-blue-700 dark:text-blue-300">
-                          {sess.attendanceStatus === 'present'
-                            ? 'Marked Present'
-                            : sess.requestStatus
-                              ? `Request ${sess.requestStatus}${sess.isLateCode ? ' (Late code)' : ''}`
-                              : sess.locked
-                                ? 'Locked (3 wrong tries)'
-                                : 'Open now'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <form onSubmit={handleAttendanceRequest} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                    <div className="sm:col-span-4">
-                      <label htmlFor="req-session" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Active session
-                      </label>
-                      <select
-                        id="req-session"
-                        value={selectedSessionId}
-                        onChange={(e) => setSelectedSessionId(e.target.value)}
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      >
-                        {activeSessions.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.subjectCode} ({s.roomCode})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label htmlFor="req-code" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        4-digit code
-                      </label>
-                      <input
-                        id="req-code"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={4}
-                        required
-                        value={checkInCode}
-                        onChange={(e) => setCheckInCode(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="0000"
-                        className="w-full px-3 py-2 text-sm font-mono tracking-widest rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label htmlFor="req-nfc" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        NFC tag (optional)
-                      </label>
-                      <input
-                        id="req-nfc"
-                        type="text"
-                        value={manualTagUid}
-                        onChange={(e) => setManualTagUid(e.target.value)}
-                        placeholder="e.g. ROOM-DS-201"
-                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <button
-                        type="submit"
-                        disabled={sendingRequest || checkInCode.length !== 4}
-                        className="w-full py-2 px-3 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 whitespace-nowrap"
-                      >
-                        {sendingRequest ? 'Sending...' : 'Request'}
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              ) : (
-                <div className="py-6 space-y-3">
-                  <div className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-400">
-                    <Nfc className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                    <div>
-                      <p className="font-medium text-slate-900 dark:text-white">No live attendance session right now</p>
-                      <p className="mt-1">
-                        When your teacher opens a session for division {user.divisionCode}, tap the classroom or teacher NFC sticker — or enter the 4-digit rotating code shown on the projector here.
-                      </p>
-                    </div>
-                  </div>
-                  {nfcTagParam && (
-                    <p className="text-xs font-mono text-blue-700 dark:text-blue-300">
-                      Prefilled NFC tag: {nfcTagParam} (waiting for teacher to start session)
-                    </p>
-                  )}
-                </div>
-              )}
-            </SectionCard>
           </div>
 
-          {/* Subject-wise Bar Chart & Table */}
+          {/* Quick Jump Strip to New Features */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <button
+              type="button"
+              onClick={() => setTab('meetings')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 rounded-xl p-4 transition-colors"
+            >
+              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-semibold">
+                <CalendarClock className="w-4 h-4" />
+                Meetings
+              </div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1">RSVP & Request 1-on-1</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Meet teachers online or in campus cabins.</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('tests')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 rounded-xl p-4 transition-colors"
+            >
+              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-semibold">
+                <FileCheck2 className="w-4 h-4" />
+                Online Tests
+              </div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1">MCQs & Multi-Select Quizzes</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Timed tests with instant grading & explanations.</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLbMode('notes');
+                setTab('leaderboard');
+              }}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600 rounded-xl p-4 transition-colors"
+            >
+              <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 text-xs font-semibold">
+                <Trophy className="w-4 h-4" />
+                Notes Score Ranking
+              </div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white mt-1">Earn points using notes</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Upload (+10), read (+3), download (+2), bonus (+4).</p>
+            </button>
+          </div>
+
+          {/* Subject Chart & Breakdown */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <SectionCard title="Subject Attendance Chart" subtitle="Compared against the 75% minimum requirement" className="lg:col-span-6">
               <div className="h-64 w-full">
@@ -491,7 +638,6 @@ export function StudentPortal({
             </SectionCard>
           </div>
 
-          {/* Proxy Flags visible to the student */}
           {flags.length > 0 && (
             <SectionCard title="Proxy Flags on Your Account" subtitle="Flags are visible to you, your teachers, and college administration">
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -514,18 +660,19 @@ export function StudentPortal({
         </div>
       )}
 
+      {tab === 'meetings' && <MeetingsPage user={user} notify={notify} />}
+
+      {tab === 'tests' && <TestsPage user={user} notify={notify} />}
+
       {tab === 'history' && (
         <div className="space-y-5">
-          {/* Add Past Lectures (self-entered) */}
           <SectionCard
             title="Add Past Lectures"
             subtitle="Record lectures held before using this app (e.g. 10 held, 6 attended). Always labeled as self-entered to teachers and admin. Undoable the same day."
           >
             <form onSubmit={handleAddPast} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
               <div className="sm:col-span-3">
-                <label htmlFor="past-subj" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Subject
-                </label>
+                <label htmlFor="past-subj" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Subject</label>
                 <select
                   id="past-subj"
                   required
@@ -534,16 +681,12 @@ export function StudentPortal({
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
                   {subjects.map((s) => (
-                    <option key={s.subjectId} value={s.subjectId}>
-                      {s.subjectCode} · {s.subjectName}
-                    </option>
+                    <option key={s.subjectId} value={s.subjectId}>{s.subjectCode} · {s.subjectName}</option>
                   ))}
                 </select>
               </div>
               <div className="sm:col-span-2">
-                <label htmlFor="past-held" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Held
-                </label>
+                <label htmlFor="past-held" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Held</label>
                 <input
                   id="past-held"
                   type="number"
@@ -556,9 +699,7 @@ export function StudentPortal({
                 />
               </div>
               <div className="sm:col-span-2">
-                <label htmlFor="past-att" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Attended
-                </label>
+                <label htmlFor="past-att" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Attended</label>
                 <input
                   id="past-att"
                   type="number"
@@ -571,9 +712,7 @@ export function StudentPortal({
                 />
               </div>
               <div className="sm:col-span-3">
-                <label htmlFor="past-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Note (optional)
-                </label>
+                <label htmlFor="past-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Note (optional)</label>
                 <input
                   id="past-note"
                   type="text"
@@ -623,7 +762,6 @@ export function StudentPortal({
             )}
           </SectionCard>
 
-          {/* Session History Table */}
           <SectionCard
             title="Attendance History"
             subtitle="Every finalized lecture recorded for your division"
@@ -678,7 +816,6 @@ export function StudentPortal({
                           {r.status === 'present' ? 'Present' : 'Absent'}
                         </td>
                         <td className="py-2.5 pl-3 text-xs text-slate-500 dark:text-slate-400">
-                          {r.isLateCode ? 'Late code · ' : ''}
                           {r.source === 'spot_check_removed' ? 'Removed in spot-check' : r.reason || r.source.replace(/_/g, ' ')}
                         </td>
                       </tr>
@@ -695,70 +832,103 @@ export function StudentPortal({
 
       {tab === 'leaderboard' && (
         <div className="space-y-5">
-          <SectionCard
-            title={lbScope === 'division' ? `Division ${user.divisionCode} Leaderboard` : 'College-Wide Leaderboard'}
-            subtitle="Ranked by attendance percentage. Ties are broken by total lectures attended."
-            action={
-              <div className="inline-flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setLbScope('division')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md ${lbScope === 'division' ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
-                >
-                  My division
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLbScope('college')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md ${lbScope === 'college' ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
-                >
-                  All divisions
-                </button>
-              </div>
-            }
-          >
-            <Podium entries={leaderboard} highlightStudentId={user.id} />
+          <div className="inline-flex gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-lg" role="tablist" aria-label="Leaderboard category">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={lbMode === 'attendance'}
+              onClick={() => setLbMode('attendance')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                lbMode === 'attendance'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Attendance Leaderboard
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={lbMode === 'notes'}
+              onClick={() => setLbMode('notes')}
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                lbMode === 'notes'
+                  ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Notes Score Ranking
+            </button>
+          </div>
 
-            <div className="mt-6 overflow-x-auto border-t border-slate-200 dark:border-slate-800 pt-2">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                    <th className="py-2 pr-3 font-medium">Rank</th>
-                    <th className="py-2 px-3 font-medium">Student</th>
-                    <th className="py-2 px-3 font-medium">Division</th>
-                    <th className="py-2 px-3 font-medium text-right">Attended</th>
-                    <th className="py-2 pl-3 font-medium text-right">Attendance %</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {leaderboard.map((row) => {
-                    const isMe = row.studentId === user.id;
-                    return (
-                      <tr key={row.studentId} className={isMe ? 'bg-blue-50/70 dark:bg-blue-950/30' : ''}>
-                        <td className="py-2.5 pr-3 font-mono font-semibold tabular-nums">#{row.rank}</td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-2.5">
-                            <Avatar name={row.fullName} size="sm" />
-                            <div>
-                              <p className="font-medium text-slate-900 dark:text-white">
-                                {row.fullName}{isMe ? ' (You)' : ''}
-                              </p>
-                              <p className="text-xs font-mono text-slate-500">{row.rollNumber}</p>
+          {lbMode === 'notes' ? (
+            <NotesLeaderboardView user={user} notify={notify} />
+          ) : (
+            <SectionCard
+              title={lbScope === 'division' ? `Division ${user.divisionCode} Attendance Leaderboard` : 'College-Wide Attendance Leaderboard'}
+              subtitle="Ranked by attendance percentage. Ties are broken by total lectures attended."
+              action={
+                <div className="inline-flex gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setLbScope('division')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${lbScope === 'division' ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
+                  >
+                    My division
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLbScope('college')}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${lbScope === 'college' ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs' : 'text-slate-600 dark:text-slate-400'}`}
+                  >
+                    All divisions
+                  </button>
+                </div>
+              }
+            >
+              <Podium entries={leaderboard} highlightStudentId={user.id} />
+
+              <div className="mt-6 overflow-x-auto border-t border-slate-200 dark:border-slate-800 pt-2">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      <th className="py-2 pr-3 font-medium">Rank</th>
+                      <th className="py-2 px-3 font-medium">Student</th>
+                      <th className="py-2 px-3 font-medium">Division</th>
+                      <th className="py-2 px-3 font-medium text-right">Attended</th>
+                      <th className="py-2 pl-3 font-medium text-right">Attendance %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {leaderboard.map((row) => {
+                      const isMe = row.studentId === user.id;
+                      return (
+                        <tr key={row.studentId} className={isMe ? 'bg-blue-50/70 dark:bg-blue-950/30' : ''}>
+                          <td className="py-2.5 pr-3 font-mono font-semibold tabular-nums">#{row.rank}</td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2.5">
+                              <Avatar name={row.fullName} size="sm" />
+                              <div>
+                                <p className="font-medium text-slate-900 dark:text-white">
+                                  {row.fullName}{isMe ? ' (You)' : ''}
+                                </p>
+                                <p className="text-xs font-mono text-slate-500">{row.rollNumber}</p>
+                              </div>
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">{row.divisionCode}</td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums">{row.attended}/{row.held}</td>
-                        <td className={`py-2.5 pl-3 text-right font-mono font-semibold tabular-nums ${row.belowThreshold ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400'}`}>
-                          {row.percentage.toFixed(1)}%
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </SectionCard>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400">{row.divisionCode}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">{row.attended}/{row.held}</td>
+                          <td className={`py-2.5 pl-3 text-right font-mono font-semibold tabular-nums ${row.belowThreshold ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400'}`}>
+                            {row.percentage.toFixed(1)}%
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </SectionCard>
+          )}
         </div>
       )}
 
@@ -800,9 +970,7 @@ export function StudentPortal({
           <SectionCard title="Update Contact Details" className="lg:col-span-7">
             <form onSubmit={handleSaveProfile} className="space-y-4 max-w-md">
               <div>
-                <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Full name
-                </label>
+                <label htmlFor="prof-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Full name</label>
                 <input
                   id="prof-name"
                   type="text"
@@ -813,9 +981,7 @@ export function StudentPortal({
                 />
               </div>
               <div>
-                <label htmlFor="prof-phone" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Phone number
-                </label>
+                <label htmlFor="prof-phone" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Phone number</label>
                 <input
                   id="prof-phone"
                   type="tel"

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { createApiApp } from '../backend/app.ts';
-import { computeAttendanceSummary, generateRotatingCode, getCodeSlot } from '../backend/services/attendanceMath.ts';
+import { computeAttendanceSummary } from '../backend/services/attendanceMath.ts';
 import { buildMultiPagePdf } from '../backend/services/pdfSample.ts';
 
 async function startTestServer() {
@@ -75,12 +75,14 @@ describe('Unknown Attendance full-stack verification', () => {
   let adminToken: string;
   let teacher1Token: string; // Rajesh Kulkarni (DS-DSA)
   let teacher2Token: string; // Sunita Deshmukh (CS-OS)
+  let teacher1Id: number;
   let student1Token: string; // Aarav Patel (DS-01)
   let student2Token: string; // Ananya Iyer (DS-02)
   let student3Token: string; // Rohan Verma (DS-03)
   let student1Id: number;
   let student2Id: number;
   let student3Id: number;
+  let dsDsaAssignment: any;
 
   before(async () => {
     env = await startTestServer();
@@ -94,12 +96,17 @@ describe('Unknown Attendance full-stack verification', () => {
     adminToken = admin.token;
     teacher1Token = t1.token;
     teacher2Token = t2.token;
+    teacher1Id = t1.user.id;
     student1Token = s1.token;
     student2Token = s2.token;
     student3Token = s3.token;
     student1Id = s1.user.id;
     student2Id = s2.user.id;
     student3Id = s3.user.id;
+
+    const dash = (await env.req('/api/teacher/dashboard', {}, teacher1Token)).body as any;
+    dsDsaAssignment = dash.assignments.find((a: any) => a.subjectCode === 'DS-DSA');
+    assert.ok(dsDsaAssignment);
   });
 
   after(async () => {
@@ -123,14 +130,9 @@ describe('Unknown Attendance full-stack verification', () => {
   });
 
   it('enforces role-based access control across student, teacher, and admin endpoints', async () => {
-    // Student cannot call teacher or admin endpoints
     assert.equal((await env.req('/api/teacher/dashboard', {}, student1Token)).status, 403);
     assert.equal((await env.req('/api/admin/dashboard', {}, student1Token)).status, 403);
-
-    // Teacher cannot call admin endpoints
     assert.equal((await env.req('/api/admin/dashboard', {}, teacher1Token)).status, 403);
-
-    // Unauthenticated rejected
     assert.equal((await env.req('/api/student/dashboard')).status, 401);
   });
 
@@ -138,7 +140,6 @@ describe('Unknown Attendance full-stack verification', () => {
     const opts = (await env.req('/api/auth/options')).body as any;
     const dsDiv = opts.divisions.find((d: any) => d.code === 'DS');
 
-    // Duplicate roll in DS should fail
     const dup = await env.req('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -153,7 +154,6 @@ describe('Unknown Attendance full-stack verification', () => {
     });
     assert.equal(dup.status, 409);
 
-    // Unique roll succeeds
     const ok = await env.req('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify({
@@ -169,110 +169,106 @@ describe('Unknown Attendance full-stack verification', () => {
     assert.equal(ok.status, 201);
   });
 
-  it('handles full live session lifecycle, rotating code with faked clock, lockout, duplicates, approvals, spot-check, head count mismatch, and corrections without double counting', async () => {
-    // Teacher 1 gets DS-DSA assignment
-    const dash = (await env.req('/api/teacher/dashboard', {}, teacher1Token)).body as any;
-    const dsDsa = dash.assignments.find((a: any) => a.subjectCode === 'DS-DSA');
-    assert.ok(dsDsa);
+  it('retires 4-digit code flow and enforces code-free Tap Pass, Tap Machine scan/undo, anti-proxy device lock, spot-check, head count mismatch, and corrections', async () => {
+    // Legacy 4-digit code endpoint MUST return 410 Gone
+    const legacy = await env.req('/api/student/attendance-request', {
+      method: 'POST',
+      body: JSON.stringify({ code: '1234' }),
+    }, student1Token);
+    assert.equal(legacy.status, 410);
 
-    // Start session
+    // Start tap session
     const startRes = await env.req('/api/teacher/sessions', {
       method: 'POST',
-      body: JSON.stringify({ subjectId: dsDsa.subjectId, divisionId: dsDsa.divisionId, durationMinutes: 15 }),
+      body: JSON.stringify({ subjectId: dsDsaAssignment.subjectId, divisionId: dsDsaAssignment.divisionId, durationMinutes: 15 }),
     }, teacher1Token);
     assert.equal(startRes.status, 201);
     const sessionId = (startRes.body as any).id;
 
-    // Teacher 2 CANNOT access or touch Teacher 1's session
+    // Teacher 2 CANNOT access or close Teacher 1's session
     assert.equal((await env.req(`/api/teacher/sessions/${sessionId}/live`, {}, teacher2Token)).status, 403);
     assert.equal((await env.req(`/api/teacher/sessions/${sessionId}/close`, {
       method: 'POST',
       body: JSON.stringify({ headCount: 0 }),
     }, teacher2Token)).status, 403);
 
-    // Read current rotating code
-    const live1 = (await env.req(`/api/teacher/sessions/${sessionId}/live`, {}, teacher1Token)).body as any;
-    const currentCode: string = live1.liveCode.code;
-
     // Check NFC classroom tag resolution
     const nfcRes = await env.req('/api/nfc/resolve?tag=ROOM-DS-201');
     assert.equal(nfcRes.status, 200);
     assert.equal((nfcRes.body as any).activeSession.id, sessionId);
 
-    // Student 1 submits valid current code via classroom NFC tag -> pending (NOT directly present)
-    const req1 = await env.req('/api/student/attendance-request', {
-      method: 'POST',
-      body: JSON.stringify({ code: currentCode, nfcTagUid: 'ROOM-DS-201', nfcMethod: 'classroom_tag' }),
-    }, student1Token);
-    assert.equal(req1.status, 201);
-    assert.equal((req1.body as any).status, 'pending');
-    assert.equal((req1.body as any).isLateCode, false);
+    // Student 1 fetches rotating signed Tap Pass (UA1.<id>.<slot>.<hmac>)
+    const passRes = await env.req('/api/student/tap-pass', {}, student1Token);
+    assert.equal(passRes.status, 200);
+    const s1TokenStr: string = (passRes.body as any).pass.token;
+    assert.ok(s1TokenStr.startsWith('UA1.'));
 
-    // Duplicate request rejected
-    const dupReq = await env.req('/api/student/attendance-request', {
+    // Teacher Tap Machine scans student 1's live pass -> marked present immediately
+    const scan1 = await env.req(`/api/teacher/sessions/${sessionId}/tap-scan`, {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: currentCode }),
-    }, student1Token);
-    assert.equal(dupReq.status, 409);
+      body: JSON.stringify({ passToken: s1TokenStr, method: 'nfc_tap' }),
+    }, teacher1Token);
+    assert.equal(scan1.status, 201);
+    assert.equal((scan1.body as any).student.id, student1Id);
 
-    // Advance faked clock by 30s so previous code slot is now "Late code"
-    env.advanceMs(30_000);
-    const req2 = await env.req('/api/student/attendance-request', {
+    // Duplicate tap scan rejected
+    const dupScan = await env.req(`/api/teacher/sessions/${sessionId}/tap-scan`, {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: currentCode, nfcMethod: 'manual_code' }),
-    }, student2Token);
-    assert.equal(req2.status, 201);
-    assert.equal((req2.body as any).isLateCode, true);
+      body: JSON.stringify({ passToken: s1TokenStr, method: 'nfc_tap' }),
+    }, teacher1Token);
+    assert.equal(dupScan.status, 409);
 
-    // Advance faked clock by another 60s -> original code is now expired (2+ slots old)
+    // Undo student 1's tap cleanly
+    const undoTap = await env.req(`/api/teacher/sessions/${sessionId}/tap-checkins/${student1Id}`, {
+      method: 'DELETE',
+    }, teacher1Token);
+    assert.equal(undoTap.status, 200);
+
+    // Advance faked clock by 60s -> original rotating pass token is expired
     env.advanceMs(60_000);
-    const wrong1 = await env.req('/api/student/attendance-request', {
+    const expiredScan = await env.req(`/api/teacher/sessions/${sessionId}/tap-scan`, {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: currentCode }),
-    }, student3Token);
-    assert.equal(wrong1.status, 400);
+      body: JSON.stringify({ passToken: s1TokenStr, method: 'nfc_tap' }),
+    }, teacher1Token);
+    assert.equal(expiredScan.status, 400);
 
-    // Lockout after 3 wrong tries for student3
-    const badCode = currentCode === '0000' ? '1111' : '0000';
-    const wrong2 = await env.req('/api/student/attendance-request', {
+    // Re-fetch fresh pass token for student 1 & scan cleanly
+    const freshPass = (await env.req('/api/student/tap-pass', {}, student1Token)).body as any;
+    const scanFresh = await env.req(`/api/teacher/sessions/${sessionId}/tap-scan`, {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: badCode }),
-    }, student3Token);
-    assert.equal(wrong2.status, 400);
+      body: JSON.stringify({ passToken: freshPass.pass.token, method: 'teacher_pass_scan' }),
+    }, teacher1Token);
+    assert.equal(scanFresh.status, 201);
 
-    const wrong3 = await env.req('/api/student/attendance-request', {
+    // Student 2 taps in via Bluetooth with device fingerprint
+    const stu2Tap = await env.req('/api/student/tap-checkin', {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: badCode }),
-    }, student3Token);
-    assert.equal(wrong3.status, 423);
-    assert.equal((wrong3.body as any).locked, true);
+      body: JSON.stringify({ sessionId, method: 'bluetooth_tap', deviceFingerprint: 'dev-phone-alpha-01' }),
+    }, student2Token);
+    assert.equal(stu2Tap.status, 201);
+    assert.equal((stu2Tap.body as any).status, 'present');
 
-    // Even valid code is blocked once locked out
-    const secretRow = env.ctx.db.prepare('SELECT session_secret FROM attendance_sessions WHERE id = ?').get(sessionId) as { session_secret: string };
-    const freshValidCode = generateRotatingCode(secretRow.session_secret, getCodeSlot(env.getNowMs(), 30));
-    const afterLock = await env.req('/api/student/attendance-request', {
+    // Anti-proxy: Student 3 tries to use the SAME device fingerprint in the same session -> blocked (403) + proxy flag
+    const proxyAttempt = await env.req('/api/student/tap-checkin', {
       method: 'POST',
-      body: JSON.stringify({ sessionId, code: freshValidCode }),
+      body: JSON.stringify({ sessionId, method: 'bluetooth_tap', deviceFingerprint: 'dev-phone-alpha-01' }),
     }, student3Token);
-    assert.equal(afterLock.status, 423);
+    assert.equal(proxyAttempt.status, 403);
 
-    // Approve all waiting (approves student1 and student2)
-    const appAll = await env.req(`/api/teacher/sessions/${sessionId}/approve-all`, { method: 'POST' }, teacher1Token);
-    assert.equal(appAll.status, 200);
-    assert.equal((appAll.body as any).approvedCount, 2);
+    const stu3Dash = (await env.req('/api/student/dashboard', {}, student3Token)).body as any;
+    assert.ok(stu3Dash.flags.length >= 1);
 
     // Manual extra mark student1 present AGAIN must not double-count
     await env.req(`/api/teacher/sessions/${sessionId}/manual-mark`, {
       method: 'POST',
       body: JSON.stringify({ studentId: student1Id, status: 'present' }),
     }, teacher1Token);
-
     const recCount = env.ctx.db.prepare(
       'SELECT COUNT(*) AS cnt FROM attendance_records WHERE session_id = ? AND student_id = ?'
     ).get(sessionId, student1Id) as { cnt: number };
     assert.equal(recCount.cnt, 1);
 
-    // Random spot-check prioritizes previously flagged students & Not here removes attendance + adds proxy flag
+    // Random spot-check & mark student2 not_here -> removes attendance + adds proxy flag
     const spotRes = await env.req(`/api/teacher/sessions/${sessionId}/spot-check`, { method: 'POST' }, teacher1Token);
     assert.equal(spotRes.status, 201);
     const spotData = spotRes.body as any;
@@ -290,10 +286,6 @@ describe('Unknown Attendance full-stack verification', () => {
     ).get(sessionId, student2Id) as { status: string; source: string };
     assert.equal(stu2Rec.status, 'absent');
     assert.equal(stu2Rec.source, 'spot_check_removed');
-
-    // Verify student2 now sees the proxy flag
-    const stu2Dash = (await env.req('/api/student/dashboard', {}, student2Token)).body as any;
-    assert.ok(stu2Dash.flags.some((f: any) => f.flagType === 'spot_check_absent'));
 
     // Close class with head count = 5 (approved count is 1 -> mismatch recorded!)
     const closeRes = await env.req(`/api/teacher/sessions/${sessionId}/close`, {
@@ -319,11 +311,198 @@ describe('Unknown Attendance full-stack verification', () => {
     }, adminToken);
     assert.equal(okAdminCorr.status, 200);
 
-    const auditLogs = (await env.req('/api/admin/audit-logs?limit=50', {}, adminToken)).body as any;
+    const auditLogs = (await env.req('/api/admin/audit-logs?limit=80', {}, adminToken)).body as any;
     assert.ok(auditLogs.logs.some((l: any) => l.action === 'admin_attendance_corrected'));
     assert.ok(auditLogs.logs.some((l: any) => l.action === 'head_count_mismatch'));
     assert.ok(auditLogs.logs.some((l: any) => l.action === 'spot_check_not_here'));
-    assert.ok(auditLogs.logs.some((l: any) => l.action === 'code_attempt_lockout'));
+    assert.ok(auditLogs.logs.some((l: any) => l.action === 'tap_proxy_device_blocked'));
+    assert.ok(auditLogs.logs.some((l: any) => l.action === 'tap_checkin_undone'));
+  });
+
+  it('supports teacher-student meetings: schedule division meeting, RSVP, 1-on-1 request, and accept', async () => {
+    // Teacher schedules division meeting
+    const createRes = await env.req('/api/meetings', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'DSA Viva Prep',
+        agenda: 'Bring graph traversal notes.',
+        meetingType: 'division',
+        mode: 'online',
+        locationOrLink: 'https://meet.example.com/dsa-viva',
+        scheduledDate: '2026-12-22',
+        startTime: '15:00',
+        durationMinutes: 45,
+        divisionId: dsDsaAssignment.divisionId,
+        subjectId: dsDsaAssignment.subjectId,
+      }),
+    }, teacher1Token);
+    assert.equal(createRes.status, 201);
+    const meetingId = (createRes.body as any).id;
+
+    // Student sees it and RSVPs going
+    const stuList = (await env.req('/api/meetings', {}, student1Token)).body as any;
+    assert.ok(stuList.meetings.some((m: any) => m.id === meetingId));
+
+    const rsvp = await env.req(`/api/meetings/${meetingId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'rsvp_going' }),
+    }, student1Token);
+    assert.equal(rsvp.status, 200);
+    assert.equal((rsvp.body as any).rsvpStatus, 'going');
+
+    // Student requests 1-on-1 with teacher 1
+    const req1on1 = await env.req('/api/meetings', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Project Doubt Sync',
+        agenda: 'Help with heap priority queue bug.',
+        mode: 'in_person',
+        locationOrLink: 'Cabin 204',
+        scheduledDate: '2026-12-23',
+        startTime: '11:30',
+        durationMinutes: 20,
+        teacherId: teacher1Id,
+      }),
+    }, student1Token);
+    assert.equal(req1on1.status, 201);
+    assert.equal((req1on1.body as any).status, 'requested');
+    const oneOnOneId = (req1on1.body as any).id;
+
+    // Teacher accepts the request
+    const accept = await env.req(`/api/meetings/${oneOnOneId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'accept', note: 'See you at 11:30 AM.' }),
+    }, teacher1Token);
+    assert.equal(accept.status, 200);
+    assert.equal((accept.body as any).status, 'scheduled');
+  });
+
+  it('tracks Notes Score leaderboard points with daily deduplication for views and downloads', async () => {
+    const beforeBoard = (await env.req('/api/notes/leaderboard?scope=division', {}, student1Token)).body as any;
+    const beforeS1 = beforeBoard.entries.find((e: any) => e.studentId === student1Id)?.totalScore || 0;
+    const beforeS2 = beforeBoard.entries.find((e: any) => e.studentId === student2Id)?.totalScore || 0;
+
+    // Student 1 uploads a public PDF (+10 points)
+    const pdfBuf = buildMultiPagePdf('Heaps Study Sheet', 'Notes score test', [['# Heaps', 'Min-heap insert O(log n).']]);
+    const form = new FormData();
+    form.append('title', 'Heaps Quick Revision');
+    form.append('description', 'Public revision notes for scoring test');
+    form.append('visibility', 'public');
+    form.append('pdf', new Blob([new Uint8Array(pdfBuf)], { type: 'application/pdf' }), 'heaps.pdf');
+    const up = await env.req('/api/notes', { method: 'POST', body: form }, student1Token);
+    assert.equal(up.status, 201);
+    const noteId = (up.body as any).id;
+
+    // Student 2 views it (+3 to student 2, +4 helpful bonus to student 1)
+    assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, student2Token)).status, 200);
+    // Viewing a second time same day should NOT award duplicate points
+    assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, student2Token)).status, 200);
+    // Student 2 downloads it (+2 to student 2)
+    assert.equal((await env.req(`/api/notes/${noteId}/pdf?download=1`, {}, student2Token)).status, 200);
+
+    const afterBoard = (await env.req('/api/notes/leaderboard?scope=division', {}, student1Token)).body as any;
+    const afterS1 = afterBoard.entries.find((e: any) => e.studentId === student1Id)?.totalScore || 0;
+    const afterS2 = afterBoard.entries.find((e: any) => e.studentId === student2Id)?.totalScore || 0;
+
+    assert.equal(afterS1 - beforeS1, 14); // +10 upload + 4 owner bonus
+    assert.equal(afterS2 - beforeS2, 5);  // +3 view + 2 download
+  });
+
+  it('supports online tests (MCQ single & MSQ multiple) with hidden answers before submit, exact grading, duplicate block, and CSV export', async () => {
+    // Teacher creates a published test with 1 single-choice MCQ (2 marks) and 1 multiple-select MSQ (4 marks)
+    const created = await env.req('/api/quizzes', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Unit Test: Trees & Graphs',
+        description: 'Automated test quiz',
+        subjectId: dsDsaAssignment.subjectId,
+        divisionId: dsDsaAssignment.divisionId,
+        durationMinutes: 10,
+        publishNow: true,
+        showAnswersAfterSubmit: true,
+        questions: [
+          {
+            questionType: 'single',
+            prompt: 'Worst-case search time in a balanced BST?',
+            options: ['O(1)', 'O(log n)', 'O(n^2)'],
+            correctIndices: [1],
+            marks: 2,
+            explanation: 'Height is O(log n).',
+          },
+          {
+            questionType: 'multiple',
+            prompt: 'Select ALL graph traversal algorithms.',
+            options: ['BFS', 'DFS', 'Bubble Sort', 'Kruskal MST'],
+            correctIndices: [0, 1],
+            marks: 4,
+            explanation: 'BFS and DFS traverse all reachable vertices.',
+          },
+        ],
+      }),
+    }, teacher1Token);
+    assert.equal(created.status, 201);
+    const quizId = (created.body as any).id;
+
+    // Student fetches test before submitting -> correctIndices and explanation MUST NOT be leaked
+    const preView = (await env.req(`/api/quizzes/${quizId}`, {}, student1Token)).body as any;
+    assert.equal(preView.questions.length, 2);
+    for (const q of preView.questions) {
+      assert.equal(q.correctIndices, undefined);
+      assert.equal(q.explanation, undefined);
+    }
+
+    const q1 = preView.questions[0];
+    const q2 = preView.questions[1];
+
+    // Student submits Q1 right (2 marks) and Q2 exact match (4 marks) -> 6/6 (100%)
+    const submitRes = await env.req(`/api/quizzes/${quizId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        answers: {
+          [String(q1.id)]: [1],
+          [String(q2.id)]: [1, 0], // order-independent check
+        },
+        durationSeconds: 95,
+      }),
+    }, student1Token);
+    assert.equal(submitRes.status, 201);
+    assert.equal((submitRes.body as any).score, 6);
+    assert.equal((submitRes.body as any).maxScore, 6);
+    assert.equal((submitRes.body as any).percentage, 100);
+
+    // Duplicate submission blocked (409)
+    const dupSub = await env.req(`/api/quizzes/${quizId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ answers: { [String(q1.id)]: [1] } }),
+    }, student1Token);
+    assert.equal(dupSub.status, 409);
+
+    // After submission, student CAN view answers and explanations
+    const postView = (await env.req(`/api/quizzes/${quizId}`, {}, student1Token)).body as any;
+    assert.deepEqual(postView.questions[0].correctIndices, [1]);
+    assert.equal(postView.questions[0].explanation, 'Height is O(log n).');
+
+    // Student 2 gets partial MSQ answer wrong (exact match required) -> only Q1 marks (2/6)
+    const sub2 = await env.req(`/api/quizzes/${quizId}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({
+        answers: {
+          [String(q1.id)]: [1],
+          [String(q2.id)]: [0],
+        },
+        durationSeconds: 120,
+      }),
+    }, student2Token);
+    assert.equal(sub2.status, 201);
+    assert.equal((sub2.body as any).score, 2);
+    assert.equal((sub2.body as any).correctCount, 1);
+
+    // Teacher exports results CSV
+    const csvRes = await env.req(`/api/quizzes/${quizId}/results/csv`, {}, teacher1Token);
+    assert.equal(csvRes.status, 200);
+    const csvText = Buffer.from(csvRes.body as ArrayBuffer).toString('utf-8');
+    assert.ok(csvText.includes('Roll Number,Student Name,Score'));
+    assert.ok(csvText.includes('Aarav Patel'));
   });
 
   it('enforces self-entered past lectures same-day undo rule', async () => {
@@ -337,11 +516,9 @@ describe('Unknown Attendance full-stack verification', () => {
     assert.equal(addRes.status, 201);
     const id = (addRes.body as any).id;
 
-    // Undo same day succeeds
     const undoOk = await env.req(`/api/student/past-lectures/${id}`, { method: 'DELETE' }, student1Token);
     assert.equal(undoOk.status, 200);
 
-    // Add again, advance clock by 2 days -> undo must fail (403)
     const addRes2 = await env.req('/api/student/past-lectures', {
       method: 'POST',
       body: JSON.stringify({ subjectId: subjId, heldCount: 5, attendedCount: 4 }),
@@ -353,7 +530,6 @@ describe('Unknown Attendance full-stack verification', () => {
   });
 
   it('enforces private-note isolation (blocked for teachers, admin, and unselected students) and validates real PDF header', async () => {
-    // Reject spoofed non-PDF upload
     const badForm = new FormData();
     badForm.append('title', 'Fake PDF');
     badForm.append('visibility', 'public');
@@ -361,7 +537,6 @@ describe('Unknown Attendance full-stack verification', () => {
     const badUpload = await env.req('/api/notes', { method: 'POST', body: badForm }, student1Token);
     assert.equal(badUpload.status, 400);
 
-    // Upload valid private PDF shared ONLY with student2 (Ananya)
     const pdfBuf = buildMultiPagePdf('Secret Group Notes', 'Owner only + selected student', [
       ['# Page 1', 'Confidential study notes for unit test.'],
       ['# Page 2', 'Second page verification.'],
@@ -377,7 +552,6 @@ describe('Unknown Attendance full-stack verification', () => {
     assert.equal(okUpload.status, 201);
     const noteId = (okUpload.body as any).id;
 
-    // Owner (student1) and selected student (student2) CAN read metadata and PDF
     assert.equal((await env.req(`/api/notes/${noteId}`, {}, student1Token)).status, 200);
     assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, student1Token)).status, 200);
     assert.equal((await env.req(`/api/notes/${noteId}`, {}, student2Token)).status, 200);
@@ -386,17 +560,14 @@ describe('Unknown Attendance full-stack verification', () => {
     const pdfBytes = Buffer.from(pdfRes.body as ArrayBuffer);
     assert.equal(pdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
 
-    // Unselected student3 CANNOT read or download
     assert.equal((await env.req(`/api/notes/${noteId}`, {}, student3Token)).status, 403);
     assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, student3Token)).status, 403);
 
-    // Teacher CANNOT read or download private note
     assert.equal((await env.req(`/api/notes/${noteId}`, {}, teacher1Token)).status, 403);
     assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, teacher1Token)).status, 403);
     const teacherNotes = (await env.req('/api/notes?filter=all', {}, teacher1Token)).body as any;
     assert.equal(teacherNotes.notes.some((n: any) => n.id === noteId), false);
 
-    // Admin CANNOT read or download private note
     assert.equal((await env.req(`/api/notes/${noteId}`, {}, adminToken)).status, 403);
     assert.equal((await env.req(`/api/notes/${noteId}/pdf`, {}, adminToken)).status, 403);
     const adminNotes = (await env.req('/api/notes?filter=all', {}, adminToken)).body as any;

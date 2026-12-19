@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
-  Radio,
+  Nfc,
+  Bluetooth,
+  CalendarClock,
+  FileCheck2,
   FileSpreadsheet,
   ClipboardEdit,
   BookOpen,
   User,
   Download,
   Shuffle,
-  Check,
-  X,
   Play,
-  Maximize2,
   Copy,
   Flag,
   Search,
+  Undo2,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
 import {
   BarChart,
@@ -36,15 +39,38 @@ import {
   formatDateTime,
 } from '../components/ui.tsx';
 import { NotesPage } from './NotesPage.tsx';
+import { MeetingsPage } from './MeetingsPage.tsx';
+import { TestsPage } from './TestsPage.tsx';
 
 const TEACHER_NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'live', label: 'Live Class', icon: Radio },
-  { id: 'corrections', label: 'Corrections', icon: ClipboardEdit },
+  { id: 'live', label: 'Tap Machine', icon: Nfc },
+  { id: 'meetings', label: 'Meetings', icon: CalendarClock },
+  { id: 'tests', label: 'Tests', icon: FileCheck2 },
   { id: 'reports', label: 'Reports', icon: FileSpreadsheet },
+  { id: 'corrections', label: 'Corrections', icon: ClipboardEdit },
   { id: 'notes', label: 'Notes', icon: BookOpen },
   { id: 'profile', label: 'Profile', icon: User },
 ];
+
+function playBeep(kind: 'ok' | 'err') {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = kind === 'ok' ? 'sine' : 'square';
+    osc.frequency.value = kind === 'ok' ? 880 : 240;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (kind === 'ok' ? 0.14 : 0.24));
+  } catch {
+    // ignore audio block
+  }
+}
 
 export function TeacherPortal({
   user,
@@ -65,7 +91,12 @@ export function TeacherPortal({
   const [dashboard, setDashboard] = useState<any>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<number | null>(null);
   const [liveData, setLiveData] = useState<any>(null);
-  const [projectorOpen, setProjectorOpen] = useState(false);
+
+  // Tap Machine scan state
+  const [scanInput, setScanInput] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [nfcListening, setNfcListening] = useState(false);
+  const [lastFlash, setLastFlash] = useState<{ ok: boolean; title: string; subtitle: string } | null>(null);
 
   // Start session form
   const [startAssignmentKey, setStartAssignmentKey] = useState('');
@@ -115,7 +146,7 @@ export function TeacherPortal({
       const res = await apiRequest(`/api/teacher/sessions/${sid}/live`);
       setLiveData(res);
     } catch (err: any) {
-      notify(err?.message || 'Could not load live session.', 'error');
+      notify(err?.message || 'Could not load live tap terminal.', 'error');
     }
   }, [notify]);
 
@@ -142,13 +173,13 @@ export function TeacherPortal({
     loadDashboard();
   }, [loadDashboard]);
 
-  // Poll live session every 2 seconds for instant rotating code & student request updates
+  // Poll Tap Machine session every 2.5s for instant student taps
   useEffect(() => {
-    if (!selectedSessionId || (tab !== 'live' && !projectorOpen)) return;
+    if (!selectedSessionId || tab !== 'live') return;
     loadLiveSession(selectedSessionId);
-    const interval = setInterval(() => loadLiveSession(selectedSessionId), 2000);
+    const interval = setInterval(() => loadLiveSession(selectedSessionId), 2500);
     return () => clearInterval(interval);
-  }, [selectedSessionId, tab, projectorOpen, loadLiveSession]);
+  }, [selectedSessionId, tab, loadLiveSession]);
 
   useEffect(() => {
     if (tab === 'reports') loadReports();
@@ -162,6 +193,14 @@ export function TeacherPortal({
         .catch(() => {});
     }
   }, [corrSessionId]);
+
+  const flashResult = (ok: boolean, title: string, subtitle: string) => {
+    setLastFlash({ ok, title, subtitle });
+    playBeep(ok ? 'ok' : 'err');
+    setTimeout(() => {
+      setLastFlash((cur) => (cur?.title === title && cur?.subtitle === subtitle ? null : cur));
+    }, 3500);
+  };
 
   const handleStartSession = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,7 +216,7 @@ export function TeacherPortal({
           durationMinutes: Number(durationMinutes) || 15,
         }),
       });
-      notify('Attendance session started.');
+      notify('Tap Machine opened for attendance.');
       setSelectedSessionId(res.id);
       setTab('live');
       loadDashboard();
@@ -187,37 +226,98 @@ export function TeacherPortal({
         setSelectedSessionId(err.data.sessionId);
         setTab('live');
       }
-      notify(err?.message || 'Could not start session.', 'error');
+      notify(err?.message || 'Could not start Tap Machine.', 'error');
     } finally {
       setStarting(false);
     }
   };
 
-  const handleDecision = async (requestId: number, decision: 'approve' | 'reject') => {
+  const submitTapScan = async (payload: { passToken?: string; tagUid?: string; studentId?: number; method: 'nfc_tap' | 'bluetooth_tap' | 'teacher_pass_scan' }) => {
     if (!selectedSessionId) return;
+    setScanning(true);
     try {
-      await apiRequest(`/api/teacher/sessions/${selectedSessionId}/requests/${requestId}/decision`, {
-        method: 'POST',
-        body: JSON.stringify({ decision }),
-      });
+      const res = await apiRequest<{ student: { fullName: string; rollNumber: string }; checkedInAt: string }>(
+        `/api/teacher/sessions/${selectedSessionId}/tap-scan`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      );
+      flashResult(
+        true,
+        `${res.student.fullName} — Present`,
+        `${res.student.rollNumber} · Verified at ${new Date(res.checkedInAt).toLocaleTimeString()}`
+      );
+      setScanInput('');
       loadLiveSession(selectedSessionId);
       loadDashboard();
     } catch (err: any) {
-      notify(err?.message || 'Failed to review request.', 'error');
+      flashResult(false, 'Tap Rejected', err?.message || 'Could not verify tap.');
+    } finally {
+      setScanning(false);
     }
   };
 
-  const handleApproveAll = async () => {
+  const handleScanForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = scanInput.trim();
+    if (!raw) return;
+    if (raw.startsWith('UA1.')) {
+      submitTapScan({ passToken: raw, method: 'teacher_pass_scan' });
+    } else {
+      submitTapScan({ tagUid: raw, method: 'nfc_tap' });
+    }
+  };
+
+  const handleStartWebNfcReader = async () => {
+    if (!('NDEFReader' in window)) {
+      notify('Direct Web NFC requires Android Chrome. You can paste/scan a student pass token or use USB NFC reader here.', 'error');
+      return;
+    }
+    try {
+      const ndef = new (window as any).NDEFReader();
+      await ndef.scan();
+      setNfcListening(true);
+      notify('NFC Reader active — hold student phone or card to tap!');
+      ndef.onreading = (event: any) => {
+        const textRec = event.message?.records?.find((r: any) => r.recordType === 'text');
+        if (textRec) {
+          const decoded = new TextDecoder().decode(textRec.data);
+          if (decoded.startsWith('UA1.')) {
+            submitTapScan({ passToken: decoded, method: 'nfc_tap' });
+            return;
+          }
+          submitTapScan({ tagUid: decoded.trim(), method: 'nfc_tap' });
+        } else if (event.serialNumber) {
+          submitTapScan({ tagUid: event.serialNumber, method: 'nfc_tap' });
+        }
+      };
+    } catch {
+      notify('Could not activate NFC reader on this device.', 'error');
+    }
+  };
+
+  const handleBluetoothReader = async () => {
+    if (typeof (navigator as any).bluetooth?.requestDevice !== 'function') {
+      notify('Web Bluetooth is unavailable in this browser. Use Android Chrome / Desktop Chrome or tap directly on the roster below.', 'error');
+      return;
+    }
+    try {
+      const device = await (navigator as any).bluetooth.requestDevice({ acceptAllDevices: true });
+      notify(`Paired nearby device: ${device.name || 'Student Phone'}. Tap student name below or scan their pass.`);
+    } catch {
+      notify('Bluetooth scan cancelled.', 'error');
+    }
+  };
+
+  const handleUndoTap = async (studentId: number, name: string) => {
     if (!selectedSessionId) return;
     try {
-      const res = await apiRequest<{ approvedCount: number }>(`/api/teacher/sessions/${selectedSessionId}/approve-all`, {
-        method: 'POST',
+      await apiRequest(`/api/teacher/sessions/${selectedSessionId}/tap-checkins/${studentId}`, {
+        method: 'DELETE',
       });
-      notify(`Approved ${res.approvedCount} waiting request(s).`);
+      notify(`Removed tap check-in for ${name}.`);
       loadLiveSession(selectedSessionId);
       loadDashboard();
     } catch (err: any) {
-      notify(err?.message || 'Failed to approve all.', 'error');
+      notify(err?.message || 'Could not undo tap.', 'error');
     }
   };
 
@@ -238,9 +338,7 @@ export function TeacherPortal({
   const handleStartSpotCheck = async () => {
     if (!selectedSessionId) return;
     try {
-      await apiRequest(`/api/teacher/sessions/${selectedSessionId}/spot-check`, {
-        method: 'POST',
-      });
+      await apiRequest(`/api/teacher/sessions/${selectedSessionId}/spot-check`, { method: 'POST' });
       notify('Spot-check generated (previously flagged students prioritized).');
       loadLiveSession(selectedSessionId);
     } catch (err: any) {
@@ -255,11 +353,7 @@ export function TeacherPortal({
         method: 'POST',
         body: JSON.stringify({ studentId, result }),
       });
-      notify(
-        result === 'not_here'
-          ? 'Attendance removed and proxy flag added.'
-          : 'Student confirmed physically present.'
-      );
+      notify(result === 'not_here' ? 'Attendance removed and proxy flag added.' : 'Student confirmed physically present.');
       loadLiveSession(selectedSessionId);
       loadDashboard();
     } catch (err: any) {
@@ -278,7 +372,7 @@ export function TeacherPortal({
       });
       notify(
         res.countMismatch
-          ? `Class closed with count mismatch (head count ${res.headCountEntered} vs approved ${res.approvedCount}).`
+          ? `Class closed with count mismatch (head count ${res.headCountEntered} vs tapped ${res.approvedCount}).`
           : `Class closed and saved for ${res.totalDivisionStudents} students.`
       );
       setHeadCount('');
@@ -349,14 +443,18 @@ export function TeacherPortal({
     tab === 'overview'
       ? 'Teacher Dashboard'
       : tab === 'live'
-        ? 'Live Attendance Session'
-        : tab === 'corrections'
-          ? 'Attendance Corrections'
-          : tab === 'reports'
-            ? 'Class Reports & Flags'
-            : tab === 'notes'
-              ? 'Public Notes'
-              : 'Teacher Profile';
+        ? 'NFC / Bluetooth Tap Machine'
+        : tab === 'meetings'
+          ? 'Teacher–Student Meetings'
+          : tab === 'tests'
+            ? 'Online Tests & Quizzes'
+            : tab === 'corrections'
+              ? 'Attendance Corrections'
+              : tab === 'reports'
+                ? 'Class Reports & Flags'
+                : tab === 'notes'
+                  ? 'Notes & Score Ranking'
+                  : 'Teacher Profile';
 
   return (
     <AppShell
@@ -378,14 +476,13 @@ export function TeacherPortal({
             }}
             className="px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
           >
-            Open live class
+            Open Tap Machine
           </button>
         ) : undefined
       }
     >
       {tab === 'overview' && (
         <div className="space-y-5">
-          {/* 5 KPI Summary Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
             {[
               { label: 'Classes held', value: stats?.classesHeld ?? '—', tone: 'text-slate-900 dark:text-white' },
@@ -401,11 +498,10 @@ export function TeacherPortal({
             ))}
           </div>
 
-          {/* Start Session + Assigned Subjects */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             <SectionCard
-              title="Start Attendance Session"
-              subtitle="Opens a timed session with a 30-second rotating class code and anti-proxy tools."
+              title="Open Tap Machine"
+              subtitle="Starts a BEST-bus style NFC & Bluetooth attendance reader with anti-proxy device lock."
               className="lg:col-span-5"
             >
               <form onSubmit={handleStartSession} className="space-y-4">
@@ -429,7 +525,7 @@ export function TeacherPortal({
 
                 <div>
                   <label htmlFor="start-dur" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Session time limit (minutes)
+                    Window duration (minutes)
                   </label>
                   <input
                     id="start-dur"
@@ -448,7 +544,7 @@ export function TeacherPortal({
                   className="w-full py-2.5 px-4 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   <Play className="w-4 h-4" />
-                  <span>{starting ? 'Starting...' : 'Start session'}</span>
+                  <span>{starting ? 'Opening...' : 'Start Tap Machine'}</span>
                 </button>
               </form>
             </SectionCard>
@@ -465,9 +561,7 @@ export function TeacherPortal({
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setStartAssignmentKey(`${a.subjectId}:${a.divisionId}`);
-                      }}
+                      onClick={() => setStartAssignmentKey(`${a.subjectId}:${a.divisionId}`)}
                       className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
                     >
                       Select
@@ -478,7 +572,6 @@ export function TeacherPortal({
             </SectionCard>
           </div>
 
-          {/* Recent Sessions Table */}
           <SectionCard title="Recent Sessions">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -534,10 +627,10 @@ export function TeacherPortal({
       {tab === 'live' && (
         <div className="space-y-5">
           {!liveData || liveData.session.status !== 'active' ? (
-            <SectionCard title="No active live session">
+            <SectionCard title="Tap Machine is Closed">
               <EmptyState
-                title="Start a class to display the rotating code"
-                description="Choose one of your assigned subjects from the Overview tab to open a timed session with live NFC check-in, approvals, random spot-checks, and head-count verification."
+                title="Open a class to activate the NFC / Bluetooth Tap Machine"
+                description="Choose one of your assigned subjects from Overview to begin accepting contactless student taps with zero codes."
                 action={
                   <button
                     type="button"
@@ -551,140 +644,193 @@ export function TeacherPortal({
             </SectionCard>
           ) : (
             <>
-              {/* Live Code Projector Card + NFC Links */}
+              {/* BEST-Bus Style Tap Machine Terminal */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-                <section className="lg:col-span-5 bg-blue-600 text-white rounded-xl p-6 flex flex-col justify-between">
+                <section
+                  className={`lg:col-span-6 rounded-2xl p-6 text-white flex flex-col justify-between transition-colors shadow-lg ${
+                    lastFlash
+                      ? lastFlash.ok
+                        ? 'bg-emerald-600'
+                        : 'bg-red-600'
+                      : 'bg-gradient-to-br from-blue-600 via-blue-700 to-indigo-800'
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="text-xs font-medium text-blue-100">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-blue-100">
                         {liveData.session.divisionCode} · Room {liveData.session.roomCode}
                       </p>
-                      <h2 className="text-lg font-semibold mt-0.5">{liveData.session.subjectName}</h2>
+                      <h2 className="text-xl font-bold mt-0.5">{liveData.session.subjectName}</h2>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setProjectorOpen(true)}
-                      className="p-2 rounded-lg bg-white/15 hover:bg-white/25 transition-colors"
-                      aria-label="Open projector view"
-                    >
-                      <Maximize2 className="w-4 h-4" />
-                    </button>
+                    <div className="text-right font-mono">
+                      <p className="text-2xl font-bold tabular-nums">{liveData.presentList.length}/{liveData.roster.length}</p>
+                      <p className="text-[11px] text-blue-100">Tapped in</p>
+                    </div>
                   </div>
 
-                  <div className="py-5 text-center">
-                    <p className="text-xs font-medium text-blue-100 mb-1">Current 4-digit class code</p>
-                    <p className="font-mono text-6xl font-bold tracking-[0.22em] tabular-nums pl-[0.22em]">
-                      {liveData.liveCode.code}
-                    </p>
-                    <div className="mt-4 h-2 bg-white/20 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-white transition-all duration-500"
-                        style={{ width: `${(liveData.liveCode.secondsRemaining / liveData.liveCode.rotationSeconds) * 100}%` }}
+                  {/* Center Ready-to-Tap Display / Flash Confirmation */}
+                  <div className="py-7 text-center space-y-2">
+                    {lastFlash ? (
+                      <>
+                        {lastFlash.ok ? (
+                          <CheckCircle2 className="w-12 h-12 mx-auto text-white" />
+                        ) : (
+                          <XCircle className="w-12 h-12 mx-auto text-white" />
+                        )}
+                        <p className="text-2xl font-bold">{lastFlash.title}</p>
+                        <p className="text-sm text-white/90">{lastFlash.subtitle}</p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center mx-auto">
+                          <Nfc className="w-9 h-9 text-white" />
+                        </div>
+                        <p className="text-2xl font-bold pt-1">Ready to Tap</p>
+                        <p className="text-xs text-blue-100 max-w-sm mx-auto">
+                          Ask students to tap their phone/card here or scan their rotating Tap Pass token. No 4-digit code needed.
+                        </p>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Hardware Buttons + Pass/Tag Input */}
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleStartWebNfcReader}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-semibold transition-colors ${
+                          nfcListening
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-white text-blue-700 hover:bg-blue-50'
+                        }`}
+                      >
+                        <Nfc className="w-4 h-4" />
+                        {nfcListening ? 'NFC Listening...' : 'Scan Student NFC'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleBluetoothReader}
+                        className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-semibold bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                      >
+                        <Bluetooth className="w-4 h-4" />
+                        Bluetooth Reader
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleScanForm} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={scanInput}
+                        onChange={(e) => setScanInput(e.target.value)}
+                        placeholder="Scan/paste Tap Pass (UA1...) or Card UID (STU-DS-01)"
+                        aria-label="Scan student tap pass or NFC card UID"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs font-mono bg-white/95 text-slate-900 placeholder:text-slate-400"
                       />
-                    </div>
-                    <p className="text-xs font-mono text-blue-100 mt-2 tabular-nums">
-                      Rotates in {liveData.liveCode.secondsRemaining}s · Session ends in {Math.floor(liveData.liveCode.expiresInSeconds / 60)}m {liveData.liveCode.expiresInSeconds % 60}s
-                    </p>
-                  </div>
+                      <button
+                        type="submit"
+                        disabled={scanning || !scanInput.trim()}
+                        className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-50 shrink-0"
+                      >
+                        Verify Tap
+                      </button>
+                    </form>
 
-                  <div className="space-y-1.5 text-xs text-blue-100 border-t border-white/20 pt-3">
-                    {liveData.nfc.classroomTagUid && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono">Room NFC: ?nfc={liveData.nfc.classroomTagUid}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-100 border-t border-white/20 pt-2.5">
+                      {liveData.nfc.classroomTagUid && (
                         <button
                           type="button"
                           onClick={() => copyText(`${window.location.origin}/?nfc=${liveData.nfc.classroomTagUid}`, 'Room NFC URL')}
-                          className="p-1 hover:bg-white/15 rounded"
-                          aria-label="Copy room NFC URL"
+                          className="inline-flex items-center gap-1 font-mono hover:text-white"
                         >
-                          <Copy className="w-3.5 h-3.5" />
+                          <Copy className="w-3 h-3" />
+                          Room tag: {liveData.nfc.classroomTagUid}
                         </button>
-                      </div>
-                    )}
-                    {liveData.nfc.teacherTagUid && (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono">Teacher NFC: ?nfc={liveData.nfc.teacherTagUid}</span>
+                      )}
+                      {liveData.nfc.teacherTagUid && (
                         <button
                           type="button"
                           onClick={() => copyText(`${window.location.origin}/?nfc=${liveData.nfc.teacherTagUid}`, 'Teacher NFC URL')}
-                          className="p-1 hover:bg-white/15 rounded"
-                          aria-label="Copy teacher NFC URL"
+                          className="inline-flex items-center gap-1 font-mono hover:text-white"
                         >
-                          <Copy className="w-3.5 h-3.5" />
+                          <Copy className="w-3 h-3" />
+                          Teacher tag: {liveData.nfc.teacherTagUid}
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </section>
 
-                {/* Head-count & Close Class + Pending Requests Summary */}
+                {/* Close Class & Head Count Reconciliation */}
                 <SectionCard
                   title="Close Class & Head Count"
-                  subtitle="Compare physical students in the room with approved check-ins before finalizing."
-                  className="lg:col-span-7 flex flex-col justify-between"
+                  subtitle="Compare physical students sitting in the room against verified taps before finalizing."
+                  className="lg:col-span-6 flex flex-col justify-between"
                 >
-                  <div className="grid grid-cols-3 gap-3 mb-4 text-center">
-                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Waiting</p>
-                      <p className="font-mono text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-                        {liveData.pendingRequests.length}
+                  <div className="grid grid-cols-3 gap-3 mb-5 text-center">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Live Taps</p>
+                      <p className="font-mono text-2xl font-semibold tabular-nums text-blue-600 dark:text-blue-400">
+                        {(liveData.tapCheckins || []).length}
                       </p>
                     </div>
-                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
                       <p className="text-xs text-slate-500 dark:text-slate-400">Present</p>
                       <p className="font-mono text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                         {liveData.presentList.length}
                       </p>
                     </div>
-                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60">
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Not marked</p>
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Absent / Wait</p>
                       <p className="font-mono text-2xl font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                         {liveData.absentList.length}
                       </p>
                     </div>
                   </div>
 
-                  <form onSubmit={handleCloseSession} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-                    <div className="sm:col-span-3">
-                      <label htmlFor="hc-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Head count
-                      </label>
-                      <input
-                        id="hc-input"
-                        type="number"
-                        min={0}
-                        required
-                        value={headCount}
-                        onChange={(e) => setHeadCount(e.target.value)}
-                        placeholder={String(liveData.presentList.length)}
-                        className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
+                  <form onSubmit={handleCloseSession} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="hc-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Physical head count in room
+                        </label>
+                        <input
+                          id="hc-input"
+                          type="number"
+                          min={0}
+                          required
+                          value={headCount}
+                          onChange={(e) => setHeadCount(e.target.value)}
+                          placeholder={String(liveData.presentList.length)}
+                          className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="hc-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Closing note (optional)
+                        </label>
+                        <input
+                          id="hc-note"
+                          type="text"
+                          value={closeNote}
+                          onChange={(e) => setCloseNote(e.target.value)}
+                          placeholder="Head count matches taps"
+                          className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        />
+                      </div>
                     </div>
-                    <div className="sm:col-span-5">
-                      <label htmlFor="hc-note" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                        Closing note (optional)
-                      </label>
-                      <input
-                        id="hc-note"
-                        type="text"
-                        value={closeNote}
-                        onChange={(e) => setCloseNote(e.target.value)}
-                        placeholder="All present confirmed"
-                        className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                    </div>
-                    <div className="sm:col-span-4 flex gap-2">
+                    <div className="flex gap-2">
                       <button
                         type="submit"
                         disabled={closing}
-                        className="flex-1 py-2 px-3 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white whitespace-nowrap"
+                        className="flex-1 py-2.5 px-4 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white"
                       >
-                        {closing ? 'Closing...' : 'Close class'}
+                        {closing ? 'Closing...' : 'Close & Finalize Class'}
                       </button>
                       <button
                         type="button"
                         onClick={handleCancelSession}
-                        className="py-2 px-3 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        className="py-2.5 px-4 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
                       >
                         Cancel
                       </button>
@@ -693,61 +839,39 @@ export function TeacherPortal({
                 </SectionCard>
               </div>
 
-              {/* Pending Requests Queue */}
+              {/* Live Tap Feed with 1-Tap Undo */}
               <SectionCard
-                title={`Waiting Requests (${liveData.pendingRequests.length})`}
-                subtitle="Approve or reject student requests. Late codes from the previous 30-second slot are highlighted."
-                action={
-                  liveData.pendingRequests.length > 0 ? (
-                    <button
-                      type="button"
-                      onClick={handleApproveAll}
-                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap"
-                    >
-                      Approve all waiting
-                    </button>
-                  ) : undefined
-                }
+                title={`Live Tap Feed (${(liveData.tapCheckins || []).length})`}
+                subtitle="Verified contactless taps appear here immediately with 1-tap undo."
               >
-                {liveData.pendingRequests.length === 0 ? (
-                  <p className="text-sm text-slate-500 dark:text-slate-400 py-4 text-center">
-                    No waiting requests right now. Students entering the code will appear here automatically.
+                {(liveData.tapCheckins || []).length === 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                    No student taps yet. Use Scan Student NFC, paste a student’s Tap Pass, or tap directly on the roster below.
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {liveData.pendingRequests.map((req: any) => (
-                      <div key={req.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    {liveData.tapCheckins.map((tc: any) => (
+                      <div key={tc.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={req.studentName} size="sm" />
+                          <Avatar name={tc.studentName} size="sm" />
                           <div className="min-w-0">
                             <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
-                              {req.studentName} · <span className="font-mono text-xs">{req.rollNumber}</span>
+                              {tc.studentName} · <span className="font-mono text-xs">{tc.rollNumber}</span>
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {req.nfcMethod.replace(/_/g, ' ')}
-                              {req.isLateCode ? ' · Late code' : ''}
-                              {req.flagCount > 0 ? ` · ${req.flagCount} proxy flag(s)` : ''}
+                              {tc.method.replace(/_/g, ' ')} · {new Date(tc.checkedInAt).toLocaleTimeString()}
+                              {tc.flagCount > 0 ? ` · ${tc.flagCount} proxy flag(s)` : ''}
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(req.id, 'approve')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 hover:bg-blue-700 text-white"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDecision(req.id, 'reject')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                            Reject
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleUndoTap(tc.studentId, tc.studentName)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                          Undo
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -757,7 +881,7 @@ export function TeacherPortal({
               {/* Random Spot-Check Tool */}
               <SectionCard
                 title="Random Spot-Check"
-                subtitle="Picks 5 approved students (previously flagged students first). Marking Not here removes attendance and adds a proxy flag."
+                subtitle="Picks 5 present students (previously flagged students first). Marking Not here removes attendance and adds a proxy flag."
                 action={
                   <button
                     type="button"
@@ -809,13 +933,13 @@ export function TeacherPortal({
                   </div>
                 ) : (
                   <p className="text-sm text-slate-500 dark:text-slate-400">
-                    Approve students first, then click Pick 5 students to verify physical presence in the classroom.
+                    Once students tap in, run a spot-check to confirm everyone is physically inside the room.
                   </p>
                 )}
               </SectionCard>
 
-              {/* Full Division Roster (manual extra mark) */}
-              <SectionCard title="Division Roster & Manual Marking" subtitle="Every manual mark records an entry in the audit log.">
+              {/* Conductor-Style Roster Tap List */}
+              <SectionCard title="Division Roster — Quick Tap" subtitle="Tap directly on a student if their phone battery is dead. Logged in audit trail.">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <thead>
@@ -823,8 +947,8 @@ export function TeacherPortal({
                         <th className="py-2 pr-3 font-medium">Roll</th>
                         <th className="py-2 px-3 font-medium">Student</th>
                         <th className="py-2 px-3 font-medium">Status</th>
-                        <th className="py-2 px-3 font-medium">Flags / Notes</th>
-                        <th className="py-2 pl-3 font-medium text-right">Manual mark</th>
+                        <th className="py-2 px-3 font-medium">Flags</th>
+                        <th className="py-2 pl-3 font-medium text-right">Conductor Tap</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -842,22 +966,19 @@ export function TeacherPortal({
                             )}
                           </td>
                           <td className="py-2 px-3 text-xs text-slate-500 dark:text-slate-400">
-                            {st.flagCount > 0 && (
-                              <span className="text-red-600 dark:text-red-400 font-medium inline-flex items-center gap-1 mr-2">
+                            {st.flagCount > 0 ? (
+                              <span className="text-red-600 dark:text-red-400 font-medium inline-flex items-center gap-1">
                                 <Flag className="w-3 h-3" /> {st.flagCount} flag
                               </span>
-                            )}
-                            {st.locked ? 'Locked (3 tries) · ' : ''}
-                            {st.isLateCode ? 'Late code · ' : ''}
-                            {st.selfEnteredHeld > 0 ? 'Self-entered history' : ''}
+                            ) : '—'}
                           </td>
                           <td className="py-2 pl-3 text-right whitespace-nowrap space-x-1.5">
                             <button
                               type="button"
-                              onClick={() => handleManualMark(st.studentId, 'present')}
-                              className="px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-700 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40"
+                              onClick={() => submitTapScan({ studentId: st.studentId, method: 'nfc_tap' })}
+                              className="px-2.5 py-1 rounded-md text-xs font-medium border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40"
                             >
-                              Present
+                              Tap Present
                             </button>
                             <button
                               type="button"
@@ -876,6 +997,12 @@ export function TeacherPortal({
             </>
           )}
         </div>
+      )}
+
+      {tab === 'meetings' && <MeetingsPage user={user} notify={notify} />}
+
+      {tab === 'tests' && (
+        <TestsPage user={user} notify={notify} teacherAssignments={assignments} />
       )}
 
       {tab === 'corrections' && (
@@ -1056,7 +1183,7 @@ export function TeacherPortal({
           </SectionCard>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <SectionCard title="Flagged Students" subtitle="Raised by spot-checks or 3x wrong code lockouts">
+            <SectionCard title="Flagged Students" subtitle="Raised by spot-checks or duplicate device taps">
               {(reports?.flaggedStudents || []).length === 0 ? (
                 <p className="text-sm text-slate-500">No proxy flags recorded.</p>
               ) : (
@@ -1080,7 +1207,7 @@ export function TeacherPortal({
                   ) : (
                     reports.mismatches.map((m: any) => (
                       <p key={m.sessionId} className="text-xs py-1 text-slate-700 dark:text-slate-300">
-                        {m.sessionDate} · {m.subjectCode} ({m.divisionCode}): head count <strong className="font-mono">{m.headCountEntered}</strong> vs approved <strong className="font-mono">{m.approvedCount}</strong> (Δ{m.mismatchDelta})
+                        {m.sessionDate} · {m.subjectCode} ({m.divisionCode}): head count <strong className="font-mono">{m.headCountEntered}</strong> vs tapped <strong className="font-mono">{m.approvedCount}</strong> (Δ{m.mismatchDelta})
                       </p>
                     ))
                   )}
@@ -1160,34 +1287,6 @@ export function TeacherPortal({
         </SectionCard>
       )}
 
-      {/* Fullscreen Projector Modal for Live Rotating Code */}
-      <Modal
-        open={projectorOpen && Boolean(liveData)}
-        title="Projector Display — Rotating Class Code"
-        onClose={() => setProjectorOpen(false)}
-        maxWidth="max-w-2xl"
-      >
-        {liveData && (
-          <div className="bg-blue-600 text-white rounded-xl p-10 text-center space-y-4">
-            <p className="text-sm font-medium text-blue-100">
-              {liveData.session.subjectName} · Division {liveData.session.divisionCode} · Room {liveData.session.roomCode}
-            </p>
-            <p className="font-mono text-7xl sm:text-8xl font-bold tracking-[0.22em] pl-[0.22em] tabular-nums">
-              {liveData.liveCode.code}
-            </p>
-            <div className="h-3 bg-white/25 rounded-full overflow-hidden max-w-md mx-auto">
-              <div
-                className="h-full bg-white transition-all duration-500"
-                style={{ width: `${(liveData.liveCode.secondsRemaining / liveData.liveCode.rotationSeconds) * 100}%` }}
-              />
-            </div>
-            <p className="text-sm font-mono text-blue-100 tabular-nums">
-              Changes in {liveData.liveCode.secondsRemaining}s · {liveData.pendingRequests.length} waiting · {liveData.presentList.length} approved
-            </p>
-          </div>
-        )}
-      </Modal>
-
       {/* Correction Modal */}
       <Modal
         open={Boolean(corrModalStudent)}
@@ -1215,9 +1314,7 @@ export function TeacherPortal({
             ))}
           </div>
           <div>
-            <label htmlFor="corr-reason" className="block text-xs font-medium mb-1">
-              Mandatory reason
-            </label>
+            <label htmlFor="corr-reason" className="block text-xs font-medium mb-1">Mandatory reason</label>
             <textarea
               id="corr-reason"
               required

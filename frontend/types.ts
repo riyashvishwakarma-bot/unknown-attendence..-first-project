@@ -113,3 +113,96 @@ export interface LeaderboardEntry {
   belowThreshold: boolean;
   flagCount: number;
 }
+
+export interface NotesLeaderboardEntry {
+  rank: number;
+  studentId: number;
+  fullName: string;
+  rollNumber: string;
+  divisionCode: string;
+  divisionName: string;
+  uploads: number;
+  views: number;
+  downloads: number;
+  helpfulBonus: number;
+  totalScore: number;
+}
+
+export interface MeetingItem {
+  id: number;
+  title: string;
+  agenda: string;
+  meetingType: 'division' | 'selected' | 'one_on_one';
+  mode: 'in_person' | 'online';
+  locationOrLink: string;
+  scheduledDate: string;
+  startTime: string;
+  durationMinutes: number;
+  status: 'requested' | 'scheduled' | 'live' | 'completed' | 'cancelled' | 'declined';
+  teacherId: number;
+  teacherName: string;
+  divisionId: number | null;
+  divisionCode: string | null;
+  divisionName: string | null;
+  subjectCode: string | null;
+  subjectName: string | null;
+  requestedByStudentId: number | null;
+  requestedByName: string | null;
+  requestedByRoll: string | null;
+  teacherNote: string | null;
+  myRsvp: 'pending' | 'going' | 'maybe' | 'declined' | null;
+  invitedCount: number;
+  goingCount: number;
+  maybeCount: number;
+}
+
+export interface QuizSummary {
+  id: number;
+  title: string;
+  description: string;
+  durationMinutes: number;
+  status: 'draft' | 'published' | 'closed';
+  showAnswersAfterSubmit: boolean;
+  subjectId: number;
+  subjectCode: string;
+  subjectName: string;
+  divisionId: number;
+  divisionCode: string;
+  divisionName: string;
+  teacherName: string;
+  questionCount: number;
+  totalMarks: number;
+  attemptCount: number | null;
+  avgPercentage: number | null;
+  myAttempt: {
+    id: number;
+    score: number;
+    maxScore: number;
+    percentage: number;
+    correctCount: number;
+    submittedAt: string;
+  } | null;
+  createdAt: string;
+}
+
+export interface QuizQuestionItem {
+  id: number;
+  questionType: 'single' | 'multiple';
+  prompt: string;
+  options: string[];
+  marks: number;
+  correctIndices?: number[];
+  explanation?: string;
+}
+
+export interface TapPassInfo {
+  token: string;
+  slot: number;
+  rotationSeconds: number;
+  secondsRemaining: number;
+  studentId: number;
+  fullName: string;
+  rollNumber: string | null;
+  nfcTagId: string | null;
+}
+

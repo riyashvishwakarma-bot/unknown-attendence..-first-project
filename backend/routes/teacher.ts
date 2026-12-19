@@ -17,6 +17,7 @@ import {
 import { getStudentStats, getThreshold } from '../services/stats.ts';
 import { logAudit } from '../services/audit.ts';
 import { toCsv } from '../services/csv.ts';
+import { verifyStudentTapPass } from '../services/tapPass.ts';
 
 const startSessionSchema = z.object({
   subjectId: z.coerce.number().int().positive('Please select a subject.'),
@@ -368,6 +369,17 @@ export function createTeacherRouter(ctx: AppContext): Router {
     const absentList = rosterRows.filter((r) => r.recordStatus !== 'present');
     const pendingRequests = requests.filter((r) => r.status === 'pending');
 
+    const tapCheckins = ctx.db.prepare(`
+      SELECT tc.id, tc.student_id AS studentId, tc.method, tc.tag_uid AS tagUid,
+             tc.checked_in_at AS checkedInAt,
+             u.full_name AS studentName, u.roll_number AS rollNumber,
+             (SELECT COUNT(*) FROM proxy_flags pf WHERE pf.student_id = u.id) AS flagCount
+      FROM tap_checkins tc
+      JOIN users u ON u.id = tc.student_id
+      WHERE tc.session_id = ?
+      ORDER BY tc.checked_in_at DESC
+    `).all(sessionId);
+
     res.json({
       session: {
         id: session.id,
@@ -405,9 +417,172 @@ export function createTeacherRouter(ctx: AppContext): Router {
       presentList,
       absentList,
       roster: rosterRows,
+      tapCheckins,
       spotCheck: spotCheckData,
       auditTrail,
     });
+  });
+
+  // BEST-bus style Tap Machine scan: accepts student's rotating signed pass token, NFC tag UID, or direct studentId tap.
+  router.post('/sessions/:id/tap-scan', (req, res) => {
+    const sessionId = parsePositiveInt(req.params.id);
+    if (!sessionId) {
+      res.status(400).json({ error: 'Invalid session id.' });
+      return;
+    }
+
+    const scanSchema = z.object({
+      passToken: z.string().trim().max(200).optional(),
+      tagUid: z.string().trim().max(120).optional(),
+      studentId: z.coerce.number().int().positive().optional(),
+      method: z.enum(['nfc_tap', 'bluetooth_tap', 'teacher_pass_scan']).default('teacher_pass_scan'),
+    });
+    const parsed = scanSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Provide a student tap pass, NFC tag, or select a student.' });
+      return;
+    }
+
+    const check = assertOwnsSession(sessionId, req.user!.id);
+    if (!check.session) {
+      res.status(check.status!).json({ error: check.error });
+      return;
+    }
+    const session = check.session;
+    if (session.status !== 'active') {
+      res.status(400).json({ error: 'This tap session is no longer active.' });
+      return;
+    }
+
+    const nowMs = ctx.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let targetStudent: any = null;
+    let passSlot: number | null = null;
+    let recordedTag: string | null = parsed.data.tagUid || null;
+
+    if (parsed.data.passToken) {
+      const verified = verifyStudentTapPass(ctx.config.jwtSecret, parsed.data.passToken, nowMs);
+      if (!verified.valid || !verified.studentId) {
+        res.status(400).json({ error: verified.reason || 'Invalid or expired student tap pass.' });
+        return;
+      }
+      passSlot = verified.slot ?? null;
+      targetStudent = ctx.db.prepare("SELECT * FROM users WHERE id = ? AND role = 'student'").get(verified.studentId);
+    } else if (parsed.data.tagUid) {
+      targetStudent = ctx.db.prepare("SELECT * FROM users WHERE nfc_tag_id = ? AND role = 'student'").get(parsed.data.tagUid);
+      if (!targetStudent) {
+        res.status(404).json({ error: 'No student found for this NFC tag UID.' });
+        return;
+      }
+    } else if (parsed.data.studentId) {
+      targetStudent = ctx.db.prepare("SELECT * FROM users WHERE id = ? AND role = 'student'").get(parsed.data.studentId);
+    }
+
+    if (!targetStudent) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    if (targetStudent.division_id !== session.division_id) {
+      res.status(403).json({
+        error: `${targetStudent.full_name} is not enrolled in Division ${session.division_code}.`,
+      });
+      return;
+    }
+
+    const alreadyTapped = ctx.db.prepare(
+      'SELECT id FROM tap_checkins WHERE session_id = ? AND student_id = ?'
+    ).get(sessionId, targetStudent.id);
+    if (alreadyTapped) {
+      res.status(409).json({
+        error: `${targetStudent.full_name} (${targetStudent.roll_number}) is already tapped in.`,
+      });
+      return;
+    }
+
+    const tx = ctx.db.transaction(() => {
+      ctx.db.prepare(`
+        INSERT INTO tap_checkins (session_id, student_id, method, tag_uid, pass_slot, checked_in_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(sessionId, targetStudent.id, parsed.data.method, recordedTag, passSlot, nowIso);
+
+      ctx.db.prepare(`
+        INSERT INTO attendance_records (
+          session_id, student_id, subject_id, division_id, record_date, status,
+          source, is_late_code, marked_at, marked_by, reason, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'present', 'request_approved', 0, ?, ?, ?, ?)
+        ON CONFLICT(session_id, student_id)
+        DO UPDATE SET status = 'present', source = 'request_approved',
+                      marked_by = excluded.marked_by, reason = excluded.reason,
+                      updated_at = excluded.updated_at
+      `).run(
+        sessionId,
+        targetStudent.id,
+        session.subject_id,
+        session.division_id,
+        session.session_date,
+        nowIso,
+        req.user!.id,
+        `Tap machine scan (${parsed.data.method.replace(/_/g, ' ')})`,
+        nowIso
+      );
+
+      logAudit(ctx.db, {
+        actorId: req.user!.id,
+        actorRole: 'teacher',
+        actorName: req.user!.fullName,
+        action: 'tap_machine_scan',
+        entityType: 'session',
+        entityId: sessionId,
+        sessionId,
+        studentId: targetStudent.id,
+        metadata: { method: parsed.data.method, tagUid: recordedTag },
+        nowIso,
+      });
+    });
+
+    tx();
+    res.status(201).json({
+      ok: true,
+      student: {
+        id: targetStudent.id,
+        fullName: targetStudent.full_name,
+        rollNumber: targetStudent.roll_number,
+      },
+      method: parsed.data.method,
+      checkedInAt: nowIso,
+    });
+  });
+
+  // Undo a tap check-in on the live terminal
+  router.delete('/sessions/:id/tap-checkins/:studentId', (req, res) => {
+    const sessionId = parsePositiveInt(req.params.id);
+    const studentId = parsePositiveInt(req.params.studentId);
+    if (!sessionId || !studentId) {
+      res.status(400).json({ error: 'Invalid session or student id.' });
+      return;
+    }
+    const check = assertOwnsSession(sessionId, req.user!.id);
+    if (!check.session) {
+      res.status(check.status!).json({ error: check.error });
+      return;
+    }
+    const tx = ctx.db.transaction(() => {
+      ctx.db.prepare('DELETE FROM tap_checkins WHERE session_id = ? AND student_id = ?').run(sessionId, studentId);
+      ctx.db.prepare('DELETE FROM attendance_records WHERE session_id = ? AND student_id = ?').run(sessionId, studentId);
+      logAudit(ctx.db, {
+        actorId: req.user!.id,
+        actorRole: 'teacher',
+        actorName: req.user!.fullName,
+        action: 'tap_checkin_undone',
+        entityType: 'session',
+        entityId: sessionId,
+        sessionId,
+        studentId,
+        nowIso: new Date(ctx.now()).toISOString(),
+      });
+    });
+    tx();
+    res.json({ ok: true });
   });
 
   // Approve or reject a single pending request

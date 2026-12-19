@@ -10,6 +10,7 @@ import {
   parsePositiveInt,
 } from '../middleware/auth.ts';
 import { logAudit } from '../services/audit.ts';
+import { getNotesLeaderboard, NOTE_POINTS, recordNoteActivity } from '../services/notesScore.ts';
 
 function isValidPdfHeader(buffer: Buffer): boolean {
   if (!buffer || buffer.length < 5) return false;
@@ -152,6 +153,14 @@ export function createNotesRouter(ctx: AppContext): Router {
       ORDER BY d.code ASC, s.code ASC
     `).all();
     res.json({ subjects });
+  });
+
+  // Notes engagement score leaderboard (must stay declared before /:id)
+  router.get('/leaderboard', requireAuth, (req, res) => {
+    const scope = String(req.query.scope || 'college');
+    const divId = scope === 'division' && req.user!.divisionId ? req.user!.divisionId : null;
+    const entries = getNotesLeaderboard(ctx.db, divId);
+    res.json({ scope, points: NOTE_POINTS, entries });
   });
 
   // List notes with server-enforced visibility filter
@@ -426,6 +435,25 @@ export function createNotesRouter(ctx: AppContext): Router {
     });
 
     const noteId = createTx();
+    recordNoteActivity(ctx.db, {
+      noteId,
+      userId: req.user!.id,
+      userRole: req.user!.role,
+      ownerId: req.user!.id,
+      activityType: 'upload',
+      nowMs: ctx.now(),
+    });
+    if (parsed.data.visibility === 'private' && sharedStudentIds.length > 0) {
+      recordNoteActivity(ctx.db, {
+        noteId,
+        userId: req.user!.id,
+        userRole: req.user!.role,
+        ownerId: req.user!.id,
+        activityType: 'share_setup',
+        nowMs: ctx.now(),
+      });
+    }
+
     logAudit(ctx.db, {
       actorId: req.user!.id,
       actorRole: req.user!.role,
@@ -617,6 +645,16 @@ export function createNotesRouter(ctx: AppContext): Router {
       res.status(404).json({ error: 'PDF file is missing on server.' });
       return;
     }
+
+    const activityType = String(req.query.download || '') === '1' ? 'download' : 'view';
+    recordNoteActivity(ctx.db, {
+      noteId: note.id,
+      userId: req.user!.id,
+      userRole: req.user!.role,
+      ownerId: note.owner_id,
+      activityType,
+      nowMs: ctx.now(),
+    });
 
     const safeDownloadName = path.basename(note.pdf_original_name || 'note.pdf').replace(/["\r\n]/g, '');
     res.setHeader('Content-Type', 'application/pdf');

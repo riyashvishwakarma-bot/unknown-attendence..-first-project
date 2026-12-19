@@ -49,6 +49,13 @@ export function seedDatabase(
   const runSeed = db.transaction(() => {
     if (options.force) {
       db.exec(`
+        DELETE FROM quiz_attempts;
+        DELETE FROM quiz_questions;
+        DELETE FROM quizzes;
+        DELETE FROM note_activity;
+        DELETE FROM meeting_participants;
+        DELETE FROM meetings;
+        DELETE FROM tap_checkins;
         DELETE FROM note_shares;
         DELETE FROM notes;
         DELETE FROM audit_logs;
@@ -603,6 +610,325 @@ export function seedDatabase(
     );
     const priv2Id = Number(priv2Info.lastInsertRowid);
     db.prepare('INSERT INTO note_shares (note_id, student_id) VALUES (?, ?)').run(priv2Id, studentIdsByDiv.DS[0].id);
+
+    // Capture public note IDs for realistic notes-score leaderboard seed data
+    const noteRows = db.prepare('SELECT id, owner_id, visibility FROM notes ORDER BY id ASC').all() as { id: number; owner_id: number; visibility: string }[];
+    const pub1NoteId = noteRows[0]?.id ?? null;
+    const pub2NoteId = noteRows[1]?.id ?? null;
+
+    // Seed note_activity (uploads, share setups, daily-deduped views/downloads + helpful owner bonus)
+    const insertActivity = db.prepare(`
+      INSERT INTO note_activity (
+        note_id, user_id, owner_id, activity_type, points, owner_bonus_points, activity_date, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const dayStr = (daysAgo: number) => fmtDate(daysAgo);
+
+    if (pub1NoteId) {
+      insertActivity.run(pub1NoteId, studentIdsByDiv.DS[0].id, studentIdsByDiv.DS[0].id, 'upload', 10, 0, dayStr(3), new Date(nowMs - 3 * 86400_000).toISOString());
+      // Several DS & CS classmates view/download Aarav's DSA revision guide
+      [studentIdsByDiv.DS[1], studentIdsByDiv.DS[2], studentIdsByDiv.DS[3], studentIdsByDiv.DS[4], studentIdsByDiv.DS[9], studentIdsByDiv.CS[0]].forEach((st, idx) => {
+        insertActivity.run(pub1NoteId, st.id, studentIdsByDiv.DS[0].id, 'view', 3, 4, dayStr(idx % 3), new Date(nowMs - (idx % 3) * 86400_000).toISOString());
+        if (idx % 2 === 0) {
+          insertActivity.run(pub1NoteId, st.id, studentIdsByDiv.DS[0].id, 'download', 2, 0, dayStr(idx % 3), new Date(nowMs - (idx % 3) * 86400_000).toISOString());
+        }
+      });
+    }
+    if (pub2NoteId) {
+      insertActivity.run(pub2NoteId, studentIdsByDiv.CS[0].id, studentIdsByDiv.CS[0].id, 'upload', 10, 0, dayStr(2), new Date(nowMs - 2 * 86400_000).toISOString());
+      [studentIdsByDiv.CS[1], studentIdsByDiv.CS[2], studentIdsByDiv.CS[3], studentIdsByDiv.CS[7], studentIdsByDiv.DS[1]].forEach((st, idx) => {
+        insertActivity.run(pub2NoteId, st.id, studentIdsByDiv.CS[0].id, 'view', 3, 4, dayStr(idx % 2), new Date(nowMs - (idx % 2) * 86400_000).toISOString());
+        if (idx < 3) {
+          insertActivity.run(pub2NoteId, st.id, studentIdsByDiv.CS[0].id, 'download', 2, 0, dayStr(idx % 2), new Date(nowMs - (idx % 2) * 86400_000).toISOString());
+        }
+      });
+    }
+    insertActivity.run(priv1Id, studentIdsByDiv.DS[0].id, studentIdsByDiv.DS[0].id, 'upload', 10, 0, dayStr(1), nowIso);
+    insertActivity.run(priv1Id, studentIdsByDiv.DS[0].id, studentIdsByDiv.DS[0].id, 'share_setup', 2, 0, dayStr(1), nowIso);
+    insertActivity.run(priv1Id, studentIdsByDiv.DS[1].id, studentIdsByDiv.DS[0].id, 'view', 3, 4, dayStr(1), nowIso);
+    insertActivity.run(priv1Id, studentIdsByDiv.DS[2].id, studentIdsByDiv.DS[0].id, 'view', 3, 4, dayStr(1), nowIso);
+
+    insertActivity.run(priv2Id, studentIdsByDiv.IT[0].id, studentIdsByDiv.IT[0].id, 'upload', 10, 0, dayStr(1), nowIso);
+    insertActivity.run(priv2Id, studentIdsByDiv.IT[0].id, studentIdsByDiv.IT[0].id, 'share_setup', 2, 0, dayStr(1), nowIso);
+    insertActivity.run(priv2Id, studentIdsByDiv.IT[1].id, studentIdsByDiv.IT[0].id, 'view', 3, 4, dayStr(1), nowIso);
+    insertActivity.run(priv2Id, studentIdsByDiv.IT[1].id, studentIdsByDiv.IT[0].id, 'download', 2, 0, dayStr(1), nowIso);
+    insertActivity.run(priv2Id, studentIdsByDiv.IT[2].id, studentIdsByDiv.IT[0].id, 'view', 3, 4, dayStr(0), nowIso);
+
+    // Extra reading activity so multiple students rank on the Notes Score podium
+    if (pub1NoteId && pub2NoteId) {
+      [
+        { stu: studentIdsByDiv.DS[1], note: pub2NoteId, owner: studentIdsByDiv.CS[0].id },
+        { stu: studentIdsByDiv.DS[1], note: pub1NoteId, owner: studentIdsByDiv.DS[0].id },
+        { stu: studentIdsByDiv.IT[1], note: pub1NoteId, owner: studentIdsByDiv.DS[0].id },
+        { stu: studentIdsByDiv.IT[1], note: pub2NoteId, owner: studentIdsByDiv.CS[0].id },
+        { stu: studentIdsByDiv.CS[1], note: pub1NoteId, owner: studentIdsByDiv.DS[0].id },
+      ].forEach((x, idx) => {
+        insertActivity.run(x.note, x.stu.id, x.owner, 'view', 3, 4, dayStr(4 + idx), new Date(nowMs - (4 + idx) * 86400_000).toISOString());
+        insertActivity.run(x.note, x.stu.id, x.owner, 'download', 2, 0, dayStr(4 + idx), new Date(nowMs - (4 + idx) * 86400_000).toISOString());
+      });
+    }
+
+    // Seed Meetings (Division meetings + Online meeting + Pending Student 1-on-1 request)
+    const futureDate = (daysAhead: number) => {
+      const d = new Date(nowMs + daysAhead * 86400_000);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const m1 = db.prepare(`
+      INSERT INTO meetings (
+        teacher_id, division_id, subject_id, requested_by_student_id,
+        title, agenda, meeting_type, mode, location_or_link,
+        scheduled_date, start_time, duration_minutes, status, created_at, updated_at
+      ) VALUES (?, ?, ?, NULL, ?, ?, 'division', 'in_person', ?, ?, '11:00', 45, 'scheduled', ?, ?)
+    `).run(
+      teacherIds['TCH-101'],
+      divisionIds.DS,
+      subjectIds['DS-DSA'],
+      'DS Mid-Sem Project Review & Doubt Clearing',
+      'Bring your mini-project ER diagram and binary tree implementation notes for quick feedback.',
+      'Room B-201',
+      futureDate(1),
+      nowIso,
+      nowIso
+    );
+    const m1Id = Number(m1.lastInsertRowid);
+    studentIdsByDiv.DS.forEach((st, idx) => {
+      db.prepare('INSERT INTO meeting_participants (meeting_id, student_id, rsvp_status, responded_at) VALUES (?, ?, ?, ?)').run(
+        m1Id,
+        st.id,
+        idx < 5 ? 'going' : idx < 7 ? 'maybe' : 'pending',
+        idx < 7 ? nowIso : null
+      );
+    });
+
+    const m2 = db.prepare(`
+      INSERT INTO meetings (
+        teacher_id, division_id, subject_id, requested_by_student_id,
+        title, agenda, meeting_type, mode, location_or_link,
+        scheduled_date, start_time, duration_minutes, status, created_at, updated_at
+      ) VALUES (?, ?, ?, NULL, ?, ?, 'division', 'online', ?, ?, '16:30', 30, 'scheduled', ?, ?)
+    `).run(
+      teacherIds['TCH-102'],
+      divisionIds.CS,
+      subjectIds['CS-OS'],
+      'OS Deadlocks Online Revision Session',
+      'Interactive walkthrough of Banker Algorithm safety checks and past exam questions.',
+      'https://meet.google.com/vie-cs-os-review',
+      futureDate(2),
+      nowIso,
+      nowIso
+    );
+    const m2Id = Number(m2.lastInsertRowid);
+    studentIdsByDiv.CS.forEach((st, idx) => {
+      db.prepare('INSERT INTO meeting_participants (meeting_id, student_id, rsvp_status, responded_at) VALUES (?, ?, ?, ?)').run(
+        m2Id,
+        st.id,
+        idx < 4 ? 'going' : 'pending',
+        idx < 4 ? nowIso : null
+      );
+    });
+
+    const m3 = db.prepare(`
+      INSERT INTO meetings (
+        teacher_id, division_id, subject_id, requested_by_student_id,
+        title, agenda, meeting_type, mode, location_or_link,
+        scheduled_date, start_time, duration_minutes, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, 'one_on_one', 'in_person', ?, ?, '14:15', 20, 'requested', ?, ?)
+    `).run(
+      teacherIds['TCH-101'],
+      divisionIds.DS,
+      subjectIds['DS-DSA'],
+      studentIdsByDiv.DS[0].id,
+      '1-on-1 Graph Traversal Doubt Session',
+      'Need guidance on Dijkstra vs Bellman-Ford complexity for the upcoming lab test.',
+      'Faculty Cabin 3',
+      futureDate(1),
+      nowIso,
+      nowIso
+    );
+    db.prepare("INSERT INTO meeting_participants (meeting_id, student_id, rsvp_status, responded_at) VALUES (?, ?, 'going', ?)").run(
+      Number(m3.lastInsertRowid),
+      studentIdsByDiv.DS[0].id,
+      nowIso
+    );
+
+    const m4 = db.prepare(`
+      INSERT INTO meetings (
+        teacher_id, division_id, subject_id, requested_by_student_id,
+        title, agenda, meeting_type, mode, location_or_link,
+        scheduled_date, start_time, duration_minutes, status, created_at, updated_at
+      ) VALUES (?, ?, ?, NULL, ?, ?, 'division', 'online', ?, ?, '10:00', 40, 'scheduled', ?, ?)
+    `).run(
+      teacherIds['TCH-103'],
+      divisionIds.IT,
+      subjectIds['IT-WEB'],
+      'IT Web Engineering Capstone Sync',
+      'Review REST API design checklist and deployment readiness.',
+      'https://meet.google.com/vie-it-web-sync',
+      futureDate(3),
+      nowIso,
+      nowIso
+    );
+    const m4Id = Number(m4.lastInsertRowid);
+    studentIdsByDiv.IT.forEach((st, idx) => {
+      db.prepare('INSERT INTO meeting_participants (meeting_id, student_id, rsvp_status, responded_at) VALUES (?, ?, ?, ?)').run(
+        m4Id,
+        st.id,
+        idx < 3 ? 'going' : 'pending',
+        idx < 3 ? nowIso : null
+      );
+    });
+
+    // Seed Online Tests / Quizzes (both single-choice MCQ & multiple-select MSQ)
+    const insQuiz = db.prepare(`
+      INSERT INTO quizzes (
+        teacher_id, subject_id, division_id, title, description,
+        duration_minutes, status, show_answers_after_submit, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `);
+    const insQ = db.prepare(`
+      INSERT INTO quiz_questions (
+        quiz_id, question_type, prompt, options_json, correct_indices_json, marks, sort_order, explanation
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const q1Info = insQuiz.run(
+      teacherIds['TCH-101'],
+      subjectIds['DS-DSA'],
+      divisionIds.DS,
+      'Trees & Heaps Quick Test',
+      'Includes single-choice MCQs and multiple-select questions covering traversals, heaps, and complexity.',
+      10,
+      'published',
+      new Date(nowMs - 86400_000).toISOString(),
+      new Date(nowMs - 86400_000).toISOString()
+    );
+    const q1Id = Number(q1Info.lastInsertRowid);
+    const q1Q1 = Number(insQ.run(
+      q1Id,
+      'single',
+      'Which traversal of a Binary Search Tree (BST) always produces keys in sorted ascending order?',
+      JSON.stringify(['Preorder (Root, Left, Right)', 'Inorder (Left, Root, Right)', 'Postorder (Left, Right, Root)', 'Level-order (BFS)']),
+      JSON.stringify([1]),
+      2,
+      0,
+      'Inorder traversal visits left subtree, then root, then right subtree, yielding sorted keys in a BST.'
+    ).lastInsertRowid);
+    const q1Q2 = Number(insQ.run(
+      q1Id,
+      'multiple',
+      'Select ALL statements that are TRUE about a Binary Min-Heap stored in a 0-indexed array.',
+      JSON.stringify([
+        'Parent of node i is at floor((i - 1) / 2)',
+        'The minimum element is always at index 0',
+        'Building a heap bottom-up takes O(n log n) worst-case time',
+        'Extract-min runs in O(log n) worst-case time',
+      ]),
+      JSON.stringify([0, 1, 3]),
+      3,
+      1,
+      'Bottom-up heap construction runs in O(n) linear time, not O(n log n). All other statements are true.'
+    ).lastInsertRowid);
+    const q1Q3 = Number(insQ.run(
+      q1Id,
+      'single',
+      'Which data structure is primarily used for Level-Order Traversal of a binary tree?',
+      JSON.stringify(['Stack (LIFO)', 'Queue (FIFO)', 'Hash Map', 'Disjoint Set Union']),
+      JSON.stringify([1]),
+      2,
+      2,
+      'A FIFO queue visits nodes level by level.'
+    ).lastInsertRowid);
+    const q1Q4 = Number(insQ.run(
+      q1Id,
+      'multiple',
+      'Which operations on a balanced AVL tree have O(log n) worst-case time complexity? (Select all that apply)',
+      JSON.stringify(['Search', 'Insertion', 'Deletion', 'Printing all n nodes']),
+      JSON.stringify([0, 1, 2]),
+      3,
+      3,
+      'Printing all n nodes requires O(n) time; search, insert, and delete are O(log n).'
+    ).lastInsertRowid);
+
+    // Pre-seed attempts for DS classmates (leaving Aarav DS-01 free to take the test right away!)
+    [
+      { stu: studentIdsByDiv.DS[1], ans: { [q1Q1]: [1], [q1Q2]: [0, 1, 3], [q1Q3]: [1], [q1Q4]: [0, 1, 2] }, score: 10, correct: 4, secs: 215 },
+      { stu: studentIdsByDiv.DS[2], ans: { [q1Q1]: [1], [q1Q2]: [0, 1], [q1Q3]: [1], [q1Q4]: [0, 1, 2] }, score: 7, correct: 3, secs: 290 },
+      { stu: studentIdsByDiv.DS[3], ans: { [q1Q1]: [1], [q1Q2]: [0, 1, 3], [q1Q3]: [0], [q1Q4]: [0, 1, 2] }, score: 8, correct: 3, secs: 340 },
+      { stu: studentIdsByDiv.DS[4], ans: { [q1Q1]: [2], [q1Q2]: [0, 1], [q1Q3]: [1], [q1Q4]: [0, 1] }, score: 2, correct: 1, secs: 410 },
+    ].forEach((a) => {
+      db.prepare(`
+        INSERT INTO quiz_attempts (
+          quiz_id, student_id, answers_json, score, max_score, percentage,
+          correct_count, total_questions, started_at, submitted_at, duration_seconds
+        ) VALUES (?, ?, ?, ?, 10, ?, ?, 4, ?, ?, ?)
+      `).run(
+        q1Id,
+        a.stu.id,
+        JSON.stringify(a.ans),
+        a.score,
+        (a.score / 10) * 100,
+        a.correct,
+        new Date(nowMs - 3600_000).toISOString(),
+        new Date(nowMs - 3200_000).toISOString(),
+        a.secs
+      );
+    });
+
+    const q2Info = insQuiz.run(
+      teacherIds['TCH-102'],
+      subjectIds['CS-OS'],
+      divisionIds.CS,
+      'Deadlocks & Scheduling Check',
+      'Test your understanding of Coffman conditions, Banker Algorithm, and CPU scheduling.',
+      12,
+      'published',
+      new Date(nowMs - 86400_000).toISOString(),
+      new Date(nowMs - 86400_000).toISOString()
+    );
+    const q2Id = Number(q2Info.lastInsertRowid);
+    insQ.run(
+      q2Id,
+      'multiple',
+      'Select ALL four Coffman conditions required simultaneously for deadlock.',
+      JSON.stringify(['Mutual Exclusion', 'Hold and Wait', 'Preemption', 'No Preemption', 'Circular Wait']),
+      JSON.stringify([0, 1, 3, 4]),
+      4,
+      0,
+      'Deadlock requires Mutual Exclusion, Hold and Wait, No Preemption, and Circular Wait.'
+    );
+    insQ.run(
+      q2Id,
+      'single',
+      'In Banker’s Algorithm, how is Need[i] calculated?',
+      JSON.stringify(['Max[i] + Allocation[i]', 'Max[i] - Allocation[i]', 'Available - Allocation[i]', 'Allocation[i] - Max[i]']),
+      JSON.stringify([1]),
+      2,
+      1,
+      'Need[i] equals Max[i] minus Allocation[i].'
+    );
+
+    const q3Info = insQuiz.run(
+      teacherIds['TCH-101'],
+      subjectIds['DS-DBMS'],
+      divisionIds.DS,
+      'SQL Joins & Normalization (Draft)',
+      'Draft assessment covering 1NF, 2NF, 3NF, BCNF, and outer joins.',
+      15,
+      'draft',
+      nowIso,
+      nowIso
+    );
+    insQ.run(
+      Number(q3Info.lastInsertRowid),
+      'single',
+      'Which normal form eliminates transitive functional dependencies?',
+      JSON.stringify(['1NF', '2NF', '3NF', 'Unnormalized']),
+      JSON.stringify([2]),
+      2,
+      0,
+      '3NF removes transitive dependencies on non-prime attributes.'
+    );
   });
 
   runSeed();

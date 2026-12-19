@@ -169,7 +169,7 @@ export function PdfViewerModal({
 
           <button
             type="button"
-            onClick={() => downloadAuthorizedFile(`/api/notes/${note.id}/pdf`, note.pdfOriginalName || 'note.pdf')}
+            onClick={() => downloadAuthorizedFile(`/api/notes/${note.id}/pdf?download=1`, note.pdfOriginalName || 'note.pdf')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors"
           >
             <Download className="w-3.5 h-3.5" />

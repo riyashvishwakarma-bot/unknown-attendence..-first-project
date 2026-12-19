@@ -13,6 +13,8 @@ import {
   Search,
   Copy,
   BookOpen,
+  CalendarClock,
+  FileCheck2,
 } from 'lucide-react';
 import {
   BarChart,
@@ -33,14 +35,18 @@ import {
   formatDateTime,
 } from '../components/ui.tsx';
 import { NotesPage } from './NotesPage.tsx';
+import { MeetingsPage } from './MeetingsPage.tsx';
+import { TestsPage } from './TestsPage.tsx';
 
 const ADMIN_NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'academics', label: 'Academics', icon: Building2 },
+  { id: 'meetings', label: 'Meetings', icon: CalendarClock },
+  { id: 'tests', label: 'Tests', icon: FileCheck2 },
   { id: 'attendance', label: 'Attendance', icon: ClipboardList },
   { id: 'audit', label: 'Audit Log', icon: ShieldAlert },
-  { id: 'notes', label: 'Public Notes', icon: BookOpen },
+  { id: 'notes', label: 'Notes & Score', icon: BookOpen },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -360,13 +366,17 @@ export function AdminPortal({
         ? 'Manage Users'
         : tab === 'academics'
           ? 'Courses, Subjects & NFC'
-          : tab === 'attendance'
-            ? 'Attendance Records'
-            : tab === 'audit'
-              ? 'Audit Log'
-              : tab === 'notes'
-                ? 'Public Notes'
-                : 'System Settings';
+          : tab === 'meetings'
+            ? 'College Meetings Overview'
+            : tab === 'tests'
+              ? 'Online Tests Overview'
+              : tab === 'attendance'
+                ? 'Attendance Records'
+                : tab === 'audit'
+                  ? 'Audit Log'
+                  : tab === 'notes'
+                    ? 'Public Notes & Score Ranking'
+                    : 'System Settings';
 
   return (
     <AppShell
@@ -878,6 +888,10 @@ export function AdminPortal({
           </div>
         </SectionCard>
       )}
+
+      {tab === 'meetings' && <MeetingsPage user={user} notify={notify} />}
+
+      {tab === 'tests' && <TestsPage user={user} notify={notify} />}
 
       {tab === 'notes' && <NotesPage user={user} notify={notify} />}
 
