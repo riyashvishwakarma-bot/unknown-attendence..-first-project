@@ -78,26 +78,27 @@ npm test
 
 ## Deployment
 
-GitHub Pages hosts static files only. It cannot run the Express API used by login and
-the other app features, so deploying this repository directly to Pages will produce
-errors such as `405 Request failed (405)`.
+GitHub Pages hosts static files only; it cannot run the Express API needed for login.
+Deploy the full application as a Node.js service using the included `render.yaml`:
 
-Deploy the full application to a Node.js host and run:
+1. In Render, create a **Blueprint** from this repository and deploy it. The service
+   uses persistent storage for the SQLite database and uploaded notes.
+2. In the repository's **Settings → Secrets and variables → Actions → Variables**,
+   add `VITE_API_URL` with the service's Render origin (for example,
+   `https://unknown-attendance.onrender.com`, with no trailing slash).
+3. Approve the pending GitHub Pages workflow in **Actions**, then rerun it. The
+   rebuilt Pages frontend will send API requests to the service.
+
+Until the API is deployed and `VITE_API_URL` is set, Pages login will not work.
+Alternatively, use the Render service URL directly; it serves both the frontend
+and API on the same origin.
+
+To run the full application on another Node.js host:
 
 ```bash
 npm run build
 NODE_ENV=production node server.ts
 ```
-
-For a frontend on one origin and the Express API on another origin, set
-`VITE_API_URL` to the backend origin during the frontend build, for example:
-
-```bash
-VITE_API_URL=https://attendance-api.example.com npm run build
-```
-
-Set `CORS_ORIGIN=https://attendance-api.example.com` on the Express host if the
-frontend and API are on different origins.
 
 ---
 

@@ -9,6 +9,11 @@ export function getAuthToken(): string | null {
   return memoryToken;
 }
 
+function resolveApiUrl(url: string): string {
+  const apiBaseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '');
+  return apiBaseUrl && url.startsWith('/') ? `${apiBaseUrl}${url}` : url;
+}
+
 export class ApiError extends Error {
   status: number;
   data: any;
@@ -23,12 +28,6 @@ export async function apiRequest<T = any>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const apiBaseUrl = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/+$/, '');
-  const requestUrl =
-    apiBaseUrl && url.startsWith('/')
-      ? `${apiBaseUrl}${url}`
-      : url;
-
   const headers = new Headers(options.headers || {});
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
@@ -38,7 +37,7 @@ export async function apiRequest<T = any>(
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(requestUrl, {
+  const res = await fetch(resolveApiUrl(url), {
     ...options,
     headers,
   });
@@ -60,7 +59,7 @@ export async function fetchAuthorizedBytes(url: string): Promise<ArrayBuffer> {
   if (memoryToken) {
     headers.set('Authorization', `Bearer ${memoryToken}`);
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(resolveApiUrl(url), { headers });
   if (!res.ok) {
     let msg = `Failed to load file (${res.status})`;
     try {
